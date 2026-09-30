@@ -32,7 +32,7 @@ Each value offers four choices:
 
 - **Redact** replaces it for the current operation.
 - **Allow once** leaves it unchanged for the current operation. Re-sending the same message or tool output in later turns reuses the decision; new tool output containing the value asks again.
-- **Allow for this session** remembers an in-memory SHA-256 fingerprint until the session ends.
+- **Allow for this session** remembers an in-memory SHA-256 fingerprint across `/reload`. Starting, resuming, or forking another session, or quitting Pi, clears these allowances.
 - **Always allow in this project** saves only a fingerprint in `.secret-scanner.local.json` and applies it immediately. The plaintext value is not persisted.
 
 Closing or cancelling the dialog fails safe to **Redact**. Decisions apply per unique value, so allowing one finding does not allow unrelated findings in the same payload.

@@ -23,6 +23,7 @@
 	"scripts": {
 		"test": "vitest --run",
 		"test:watch": "vitest",
+		"test:coverage": "vitest --run --coverage",
 		"typecheck": "tsc --noEmit",
 		"lint": "eslint .",
 		"lint:fix": "eslint --fix .",
@@ -41,6 +42,7 @@
 	"devDependencies": {
 		"@earendil-works/pi-coding-agent": "^1.11.0",
 		"@types/node": "^26.6.12",
+		"@vitest/coverage-v8": "5.1.2",
 		"eslint": "^10.17.0",
 		"eslint-config-prettier": "^10.2.0",
 		"eslint-plugin-import-x": "^4.20.4",
