@@ -3,42 +3,42 @@
 [![CI](https://github.com/koopycat/pi-secret-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/koopycat/pi-secret-scanner/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A [Pi coding agent](https://github.com/earendil-works/pi) extension that detects credentials in tool output and outgoing LLM requests, then redacts them before they leave your machine.
+A [Pi coding agent](https://github.com/earendil-works/pi) extension that scans tool output and outgoing LLM requests for credentials and replaces them before sending the request.
 
 > [!IMPORTANT]
-> Secret detection is heuristic. This extension is a last line of defense, not a replacement for keeping credentials out of prompts, files, logs, and shell output.
+> The scanner can miss secrets or flag harmless text. Keep credentials out of prompts, files, logs, and shell output even when scanning is enabled.
 
 ## How it works
 
-Pi Secret Scanner:
+The scanner checks:
 
-- scans text returned by Pi's `read` and `bash` tools before it enters the conversation;
-- scans the final provider request before it is sent to the LLM; and
-- replaces detected values with typed placeholders such as `[REDACTED:AWS_ACCESS_KEY_ID]`.
+- text from Pi's `read` and `bash` tools before it enters the conversation;
+- conversation context before Pi builds the provider request, in `redact` mode; and
+- the final provider request before Pi sends it to the LLM.
 
-Detection combines rules for known credential formats with entropy-based detection for unknown secrets. Entropy detection is enabled by default.
+It replaces secrets with placeholders such as `[REDACTED:AWS_ACCESS_KEY_ID]`. Detection uses rules for known credential formats and entropy checks for unknown secrets. Entropy detection is on by default. Some ambiguous entropy findings are counted but left unchanged to avoid corrupting public identifiers or encoded data.
 
 ## Install
 
-Requires Pi `0.74.0` or newer.
+You need Pi `0.99.2` or newer (`@earendil-works/pi-coding-agent`).
 
 ```bash
-pi install git:github.com/koopycat/pi-secret-scanner@v0.2.4
+pi install git:github.com/koopycat/pi-secret-scanner@v0.2.5
 ```
 
-The versioned tag keeps your installation reproducible. Check [Releases](https://github.com/koopycat/pi-secret-scanner/releases) and install a newer tag when you choose to upgrade.
+This command pins the installation to `v0.2.5`. To upgrade, choose a newer tag from [Releases](https://github.com/koopycat/pi-secret-scanner/releases).
 
 To remove it:
 
 ```bash
-pi remove git:github.com/koopycat/pi-secret-scanner@v0.2.4
+pi remove git:github.com/koopycat/pi-secret-scanner@v0.2.5
 ```
 
-Pi packages execute local code. Review third-party package source before installation.
+Pi packages run code on your machine. Review a package's source before installing it.
 
 ## Usage
 
-Redaction is enabled automatically. Run this inside Pi to check the current mode and counters:
+The scanner starts in `redact` mode. Inside Pi, check the mode and counters with:
 
 ```text
 /secret-scanner
@@ -54,17 +54,20 @@ Redaction is enabled automatically. Run this inside Pi to check the current mode
 ```text
 /secret-scanner off|warn|redact|confirm
 /secret-scanner entropy on|off
+/secret-scanner debug on|off
 /secret-scanner reload
 /secret-scanner reset
 ```
 
-The Pi footer shows the active mode and briefly highlights newly detected redactions. Modes, counters, and entropy settings are process-local and return to their defaults in a new Pi process. In `confirm` mode, each value can be redacted, allowed once, allowed for the session, or always allowed in the project. Persistent decisions store only SHA-256 fingerprints in the gitignored `.secret-scanner.local.json` file.
+While scanning is on, the Pi footer shows the mode and briefly flags new redactions. A new Pi process resets the mode, counters, and entropy setting. In `confirm` mode, you can redact each value or allow it for the current scan, the session, or the project. Later scans can ask again after "allow once." Cancelling redacts the value. Session allowances survive Pi's `/reload` but clear when you start, resume, or fork another session. The scanner stores project allowances as SHA-256 fingerprints in `.secret-scanner.local.json`, without the plaintext values. In Git repositories, it excludes this file through Git's local `info/exclude`.
 
-See [Usage](docs/usage.md) for visual feedback, command behavior, and debug logging.
+Debug logging is off by default. When enabled, it writes exact values to standard error for new, uncached redactions. Confirmation dialogs also show exact values. Terminal capture and client logs can retain these credentials. Use debug mode only with synthetic or revoked credentials.
+
+See [Usage](docs/usage.md) for footer behavior, commands, and debug logging.
 
 ## Configuration
 
-Project-level allowlists can use either `.secret-scanner.json` or the supported allowlist fields in `.gitleaks.toml`:
+The scanner reads allowlists from the session's working directory. Create `.secret-scanner.json`:
 
 ```json
 {
@@ -75,29 +78,33 @@ Project-level allowlists can use either `.secret-scanner.json` or the supported 
 }
 ```
 
-Run `/secret-scanner reload` after changing the file. Never add real credentials to an allowlist.
+If `.gitleaks.toml` has a non-empty supported allowlist, the scanner uses it instead of `.secret-scanner.json`. It also loads `.secret-scanner.local.json`, adding its entries to the chosen allowlist.
+
+Run `/secret-scanner reload` after changing configuration. Never add real credentials to an allowlist.
 
 See [Configuration](docs/configuration.md) for all fields, precedence rules, and Gitleaks compatibility.
 
 ## Security boundaries
 
-- Detection can produce false positives and false negatives.
-- Only `read` and `bash` results are scanned immediately; text from other tools is still inspected at the final provider boundary.
-- File-path fields, image bytes, and provider replay signatures are intentionally left unchanged.
-- `warn` mode does **not** prevent secrets from being sent.
-- Allowlisted paths skip immediate `read` result scanning, but the final provider request is still scanned.
+- The scanner can miss secrets and flag harmless text.
+- Only `read` and `bash` results are scanned immediately. Text from other tools is checked at the final provider request.
+- The scanner leaves recognized file-path fields, typed image bytes, and provider replay signatures unchanged.
+- `warn` mode lets secrets reach the provider.
+- Path allowlists skip immediate `read` result scanning. Context and final provider-request scanning still apply.
 
-See [Detection and security](docs/detection.md) for supported credential categories, entropy behavior, exclusions, and false-positive controls.
+See [Detection and security](docs/detection.md) for credential categories, entropy checks, exclusions, and false-positive controls.
 
 ## Development
 
 ```bash
 pnpm install
-pnpm check
-pnpm smoke
+pnpm check       # Formatting, lint, typecheck, and unit tests
+pnpm smoke       # End-to-end test with a real Pi process
 ```
 
-`pnpm smoke` runs the extension in a real Pi session against a deterministic local provider; no LLM API key is required.
+`pnpm smoke` runs a real Pi session against a deterministic local provider. You do not need an LLM API key.
+
+Run individual checks with `pnpm test`, `pnpm typecheck`, `pnpm lint`, or `pnpm format:check`. Use `pnpm test:watch` to rerun tests as you edit and `pnpm format` to apply formatting.
 
 ## License
 
