@@ -21,10 +21,10 @@ Detection combines rules for known credential formats with entropy-based detecti
 
 ## Install
 
-**Breaking change since v0.2.5:** this branch requires Pi `1.11.0` or newer, up from `0.99.2`. This is the new support and CI baseline. Upgrade Pi before switching from the pinned release below to this branch.
+**v0.3.0 is a breaking release:** it requires Pi `1.11.0` or newer (up from `0.99.2`), and Gitleaks stopwords now match whole values case-sensitively. Upgrade Pi and review [Configuration](docs/configuration.md) before switching from `v0.2.5`.
 
 ```bash
-pi install git:github.com/koopycat/pi-secret-scanner@v0.2.5
+pi install git:github.com/koopycat/pi-secret-scanner@v0.3.0
 ```
 
 The versioned tag keeps your installation reproducible. Check [Releases](https://github.com/koopycat/pi-secret-scanner/releases) and install a newer tag when you choose to upgrade.
@@ -32,7 +32,7 @@ The versioned tag keeps your installation reproducible. Check [Releases](https:/
 To remove it:
 
 ```bash
-pi remove git:github.com/koopycat/pi-secret-scanner@v0.2.5
+pi remove git:github.com/koopycat/pi-secret-scanner@v0.3.0
 ```
 
 Pi packages execute local code. Review third-party package source before installation.
