@@ -8,7 +8,7 @@
  * Optionally falls back to Shannon entropy analysis for high-entropy strings.
  */
 
-import { shannonEntropy, findHighEntropyStrings } from "./entropy.ts";
+import { shannonEntropy, findHighEntropyStrings, isCredentialKey } from "./entropy.ts";
 import { SECRET_PATTERNS } from "./patterns.ts";
 
 import type { DecodedKind, EntropyAction, EntropyContext, Base64Encoding } from "./entropy.ts";
@@ -57,8 +57,6 @@ export interface ScanOptions {
 	patterns?: typeof SECRET_PATTERNS;
 	/** Exact secret values to skip. */
 	whitelist?: Set<string>;
-	/** Lowercase substrings; a value containing one is skipped (gitleaks stopwords). */
-	whitelistSubstrings?: readonly string[];
 	/** Regex patterns -- if a secret value matches, it's skipped. */
 	whitelistRegexes?: RegExp[];
 	/** SHA-256 fingerprints of values to skip without retaining their plaintext. */
@@ -94,11 +92,7 @@ export function placeholderFor(type: string): string {
 function isWhitelisted(value: string, options?: ScanOptions): boolean {
 	if (!options) return false;
 	if (options.whitelist?.has(value)) return true;
-	if (options.whitelistSubstrings?.length) {
-		const lower = value.toLowerCase();
-		if (options.whitelistSubstrings.some((word) => lower.includes(word))) return true;
-	}
-	if (options.whitelistHashes && options.hashWhitelistValue) {
+	if (options.whitelistHashes?.size && options.hashWhitelistValue) {
 		if (options.whitelistHashes.has(options.hashWhitelistValue(value))) return true;
 	}
 	for (const re of options.whitelistRegexes ?? []) {
@@ -112,13 +106,15 @@ function isWhitelisted(value: string, options?: ScanOptions): boolean {
 
 type ExecWithIndices = RegExpExecArray & { indices?: Array<[number, number] | undefined> };
 
-export function scanText(text: string, options?: ScanOptions): ScanResult {
-	const textKey = options?.textCacheKey?.(text) ?? text;
-	const cached = options?.cacheRead === false ? undefined : options?.textCache?.get(textKey);
+export function scanText(text: string, options?: ScanOptions, credentialField = false): ScanResult {
+	// A scalar under a credential key must never reuse a benign text result.
+	const cache = credentialField ? undefined : options?.textCache;
+	const textKey = cache ? (options?.textCacheKey?.(text) ?? text) : text;
+	const cached = options?.cacheRead === false ? undefined : cache?.get(textKey);
 	if (cached) {
 		// Refresh insertion order for the bounded LRU-like cache.
-		options?.textCache?.delete(textKey);
-		options?.textCache?.set(textKey, cached);
+		cache?.delete(textKey);
+		cache?.set(textKey, cached);
 		// Copy on hit: callers must never hold references to cache-owned state,
 		// or a stray mutation would silently corrupt every future cache read.
 		return {
@@ -132,6 +128,7 @@ export function scanText(text: string, options?: ScanOptions): ScanResult {
 	const patterns = options?.patterns ?? SECRET_PATTERNS;
 	const disabled = options?.disabledRules;
 	const findings: Finding[] = [];
+	let containsAllowedValue = false;
 
 	type Redaction = { start: number; end: number; placeholder: string; finding: Finding };
 	const candidates: Redaction[] = [];
@@ -157,7 +154,7 @@ export function scanText(text: string, options?: ScanOptions): ScanResult {
 				if (match[0].length === 0) regex.lastIndex++;
 				continue;
 			}
-			if (pattern.rejectValue?.(value)) continue;
+			if (pattern.rejectValue?.(value, match)) continue;
 
 			let start: number;
 			if (group === undefined) {
@@ -170,7 +167,10 @@ export function scanText(text: string, options?: ScanOptions): ScanResult {
 			const end = start + value.length;
 
 			if (value.startsWith("[REDACTED:") || match[0].includes("[REDACTED:")) continue;
-			if (isWhitelisted(value, options)) continue;
+			if (isWhitelisted(value, options)) {
+				containsAllowedValue = true;
+				continue;
+			}
 
 			const finding: Finding = {
 				type: pattern.name,
@@ -185,8 +185,11 @@ export function scanText(text: string, options?: ScanOptions): ScanResult {
 
 	// Phase 2: Entropy detection (optional).
 	if (options?.useEntropy !== false) {
-		for (const ef of findHighEntropyStrings(text)) {
-			if (isWhitelisted(ef.value, options)) continue;
+		for (const ef of findHighEntropyStrings(text, credentialField)) {
+			if (isWhitelisted(ef.value, options)) {
+				containsAllowedValue = true;
+				continue;
+			}
 			if (candidates.some((part) => ef.start < part.end && part.start < ef.end)) continue;
 
 			const finding: Finding = {
@@ -234,23 +237,25 @@ export function scanText(text: string, options?: ScanOptions): ScanResult {
 
 	const result: ScanResult = { findings, redactions: selected.map((part) => part.finding), redacted };
 	const writable = options?.cacheWrite === "clean" ? result.redactions.length === 0 : options?.cacheWrite !== false;
-	if (options?.textCache && writable) {
+	// The output can still contain allowed plaintext even when other values
+	// were redacted. Reusing it would turn an operation into a session grant.
+	if (cache && writable && !containsAllowedValue) {
 		// Do not retain the original secret values in the cache. Cached findings
 		// still carry their type and context for accounting/UI, while a cache miss
 		// is the only place where the exact value is available for optional debug
 		// logging.
 		const cachedFindings = result.findings.map((finding) => ({ ...finding, value: "" }));
 		const cachedRedactions = result.redactions.map((finding) => ({ ...finding, value: "" }));
-		options.textCache.set(textKey, {
+		cache.set(textKey, {
 			findings: cachedFindings,
 			redactions: cachedRedactions,
 			redacted: result.redacted,
 		});
-		const limit = options.textCacheMaxEntries ?? Number.POSITIVE_INFINITY;
-		while (options.textCache.size > limit) {
-			const oldest = options.textCache.keys().next().value;
+		const limit = options?.textCacheMaxEntries ?? Number.POSITIVE_INFINITY;
+		while (cache.size > limit) {
+			const oldest = cache.keys().next().value;
 			if (oldest === undefined) break;
-			options.textCache.delete(oldest);
+			cache.delete(oldest);
 		}
 	}
 	return result;
@@ -324,9 +329,9 @@ export function scanObject(obj: unknown, options?: ScanOptions): ObjectScanResul
 	const freshFindings: Finding[] = [];
 	const freshRedactions: Finding[] = [];
 
-	function walk(node: unknown): unknown {
+	function walk(node: unknown, credentialField = false): unknown {
 		if (typeof node === "string") {
-			const result = scanText(node, options);
+			const result = scanText(node, options, credentialField);
 			allFindings.push(...result.findings);
 			allRedactions.push(...result.redactions);
 			if (!result.fromCache) {
@@ -337,7 +342,7 @@ export function scanObject(obj: unknown, options?: ScanOptions): ObjectScanResul
 		}
 
 		if (Array.isArray(node)) {
-			return node.map(walk);
+			return node.map((item) => walk(item, credentialField));
 		}
 
 		if (node !== null && typeof node === "object") {
@@ -355,7 +360,8 @@ export function scanObject(obj: unknown, options?: ScanOptions): ObjectScanResul
 					// the caller's typed skipString hook.
 					out[key] = value;
 				} else {
-					out[key] = walk(value);
+					const scalarOrList = typeof value === "string" || Array.isArray(value);
+					out[key] = walk(value, scalarOrList && isCredentialKey(key));
 				}
 			}
 			return out;

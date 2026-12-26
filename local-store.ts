@@ -18,7 +18,6 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
-	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -31,14 +30,12 @@ import type { WhitelistConfig } from "./config.ts";
 export interface LockOptions {
 	attempts: number;
 	retryMs: number;
-	/**
-	 * A lock older than this was left behind by a crashed process; holding it
-	 * never takes longer than one small synchronous read-modify-write.
-	 */
-	staleMs: number;
 }
 
-export const DEFAULT_LOCK_OPTIONS: LockOptions = { attempts: 40, retryMs: 25, staleMs: 10_000 };
+export const DEFAULT_LOCK_OPTIONS: LockOptions = { attempts: 40, retryMs: 25 };
+
+/** Only fixed, scanner-authored diagnostics may reach the confirmation UI. */
+export class LocalConfigError extends Error {}
 
 function gitOutput(cwd: string, args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -67,7 +64,9 @@ function excludeFromGit(cwd: string): void {
 	// /var -> /private/var, symlinked project directories).
 	const relativeConfigPath = `${gitOutput(cwd, ["rev-parse", "--show-prefix"])}${LOCAL_CONFIG_NAME}`;
 	if (isTrackedByGit(root, relativeConfigPath)) {
-		throw new Error(`${relativeConfigPath} is already tracked by Git; untrack it before saving local decisions`);
+		throw new LocalConfigError(
+			`${LOCAL_CONFIG_NAME} is already tracked by Git; untrack it before saving local decisions`,
+		);
 	}
 
 	const excludePath = gitOutput(root, ["rev-parse", "--git-path", "info/exclude"]);
@@ -81,28 +80,20 @@ function excludeFromGit(cwd: string): void {
 	}
 }
 
-function isStaleLock(lockPath: string, staleMs: number): boolean {
-	try {
-		return Date.now() - statSync(lockPath).mtimeMs > staleMs;
-	} catch {
-		return false; // Released between our open attempt and this check.
-	}
-}
-
+// Age cannot establish that the owner exited. Never unlink another writer's
+// lock, even if a slow Git command or a suspended Pi process has held it for minutes.
 async function acquireLock(lockPath: string, options: LockOptions): Promise<number> {
 	for (let attempt = 0; attempt < options.attempts; attempt++) {
 		try {
 			return openSync(lockPath, "wx", 0o600);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			if (isStaleLock(lockPath, options.staleMs)) {
-				rmSync(lockPath, { force: true });
-				continue;
-			}
-			await sleep(options.retryMs);
+			if (attempt + 1 < options.attempts) await sleep(options.retryMs);
 		}
 	}
-	throw new Error(`${LOCAL_CONFIG_NAME} is locked by another process; remove ${lockPath} if none is running`);
+	throw new LocalConfigError(
+		`${LOCAL_CONFIG_NAME} is locked; remove ${LOCAL_CONFIG_NAME}.lock only after confirming no process is saving decisions`,
+	);
 }
 
 /** Add one fingerprint to the project's local allowlist, preserving other fields. */

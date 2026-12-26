@@ -30,7 +30,7 @@ export function formatStatus(state: ScannerState): string {
 			: "";
 
 	const wlInfo = whitelist
-		? `\n  Values wl:   ${whitelist.values.size + whitelist.valueSubstrings.length}\n` +
+		? `\n  Values wl:   ${whitelist.values.size}\n` +
 			`  Hash wl:     ${whitelist.valueHashes.size + state.sessionWhitelistHashes.size}\n` +
 			`  Regex wl:    ${whitelist.valueRegexes.length}\n` +
 			`  Paths wl:    ${whitelist.pathRegexes.length}\n` +
@@ -102,7 +102,6 @@ export function registerCommands(pi: ExtensionAPI, state: ScannerState): void {
 					return;
 
 				case "reload": {
-					state.textCache.clear();
 					applyConfig(state, ctx);
 					updateStatus(state, ctx);
 					const size = state.whitelist ? whitelistSize(state.whitelist) : 0;

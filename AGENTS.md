@@ -26,7 +26,7 @@ If `pnpm install` exits with code 1 about ignored build scripts, run
 
 - `check` job — `pnpm check` on Node 22/24.
 - `smoke` job — runs `pnpm check` + `pnpm smoke` against **two pi versions**:
-  the minimum supported (`0.74.0`, matches the peerDependency range) and
+  the minimum supported (`1.11.0`, matches the peerDependency range) and
   `latest`. A scheduled weekly run catches extension-API breakage in new pi
   releases before users hit it.
 
@@ -61,7 +61,6 @@ Detection (pure, no pi imports):
 - `patterns.ts` — curated named secret patterns (AWS, GitHub, Stripe, …).
 - `entropy.ts` — Shannon-entropy fallback with contextual public-identifier exclusions
   (Git OIDs, Docker digests/IDs, SRI, Nix store paths, GitHub Action pins, Docker Desktop build links).
-- `lockfiles.ts` — lockfile names whose `read` results skip entropy detection.
 
 Tests and tooling:
 

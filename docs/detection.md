@@ -11,15 +11,19 @@ The extension scans at two boundaries:
 1. Text results from every Pi tool are inspected before they enter conversation history.
 2. The final provider payload is inspected before it leaves the machine.
 
+If no tool text changes, Pi retains the tool's structured output for programmatic callers. When text is redacted, Pi drops the original structured output because it may still contain the secret.
+
 In `redact` mode, conversation context is also sanitized before provider payload assembly. A bounded, process-local cache reuses sanitized text based on a SHA-256 fingerprint; original secret values are not retained as cache keys. The cache is cleared when the session, mode, entropy setting, or allowlist changes.
 
-Lockfiles read with `read` (`pnpm-lock.yaml`, `package-lock.json`, `go.sum`, `flake.lock`, `devenv.lock`, `uv.lock`, `Cargo.lock`, and other `*.lock` files) skip entropy detection because they consist of public integrity hashes. Named credential rules still apply to them.
+Lockfiles get the same checks as other files. The scanner recognizes public integrity hashes by their format and context, not by trusting a filename. Credential keys in text and structured payloads take precedence.
 
 ## Working with placeholders
 
 While `redact` or `confirm` mode is active, the extension appends a short note to the system prompt: placeholders are opaque, must not be guessed, and must not be written into files.
 
-It also guards Pi's `edit` and `write` tools. A call is blocked when its text contains a placeholder that the scanner emitted in this session and the target file does not already contain that exact placeholder text. The block reason tells the model to edit around the redacted lines or ask the user. Without this guard, a model that read a redacted `.env` file could overwrite real values with placeholders. Files that literally contain placeholder text, such as this project's tests and docs, remain editable.
+Pi's `edit` and `write` tools cannot introduce a placeholder the scanner emitted this session. They may preserve existing literal lines, ignoring surrounding whitespace, but cannot copy a placeholder from an example into a credential field. Each edit is checked against its own original text. The guard survives `/reload`. It does not cover shell commands or other tools that can modify files.
+
+This also applies to examples in documentation. Changing the wording on a line containing a literal placeholder can be blocked even if the placeholder itself is unchanged. Edit the surrounding lines separately, or make the change manually.
 
 ## Named rules
 
@@ -62,7 +66,7 @@ The scanner ignores narrowly recognized public identifiers in their expected con
 
 Canonical lowercase 40-character SHA-1 values are ignored even without Git-specific context because Git commands commonly print bare object IDs. Lowercase 64-character SHA-256 values require explicit Git context. Credential assignments such as `token=<40-hex>` and `secret=sha256:<64-hex>` always take precedence and remain detectable. Named credential rules are unaffected.
 
-Credential context comes from the value's own key or its assignment chain (`token=sha256:<value>`). Assignments earlier on the line that end at a value boundary (`,`, `;`, `&`, brackets) or on previous lines do not apply, so a `PASSWORD=` line no longer turns the values below it into credentials.
+Credential context comes from the value's own key or its assignment chain (`token=sha256:<value>`). An array under a credential key retains that context across elements and nested arrays, not across sibling fields. For serialized text, the scanner looks back at most 1,024 characters for the key. An unrelated `PASSWORD=` line does not turn the values below it into credentials.
 
 ## Intentionally unmodified data
 
@@ -82,6 +86,8 @@ To find false positives, run the scanner over files that should contain no secre
 pnpm fp-report ~/src/some-project        # counts and file names only
 pnpm fp-report ./ci-output --show-values # also prints truncated values
 ```
+
+The report skips symbolic links, unreadable entries, binary files and files over 2 MiB. Check the `Skipped` counts before interpreting the results. Excluded directories and `.env` entries count once each, not once per descendant.
 
 Every `replace` line in the output is a false positive worth a synthetic sample in `fixtures/benign/`; the test suite asserts that nothing in that directory is replaced.
 

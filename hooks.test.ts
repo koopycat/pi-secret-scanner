@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -140,6 +140,30 @@ describe("context hook", () => {
 });
 
 describe("tool result scanning", () => {
+	it("preserves structured output unless a fresh or cached replacement changes text", async () => {
+		const h = createHarness();
+		const run = (text: string) =>
+			h.hook("tool_result")(
+				{
+					toolName: "lookup",
+					input: {},
+					content: [{ type: "text", text }],
+					structuredContent: { text },
+				},
+				h.ctx,
+			);
+		expect(await run(`digest: ${createHash("sha256").update("artifact").digest("hex")}`)).toBeUndefined();
+		expect(h.state.stats.reported).toBe(1);
+		for (let i = 0; i < 2; i++) {
+			const patch = await run(githubPat());
+			expect(patch.content[0].text).toContain("[REDACTED:");
+			expect(patch).not.toHaveProperty("structuredContent");
+		}
+		expect(h.state.stats.redactions).toBe(1);
+		await h.run("confirm");
+		h.select.mockResolvedValueOnce("Allow once");
+		expect(await run(githubPat())).toBeUndefined();
+	});
 	it("scans results of every tool, not only read and bash", async () => {
 		const h = createHarness();
 		const result = await h.hook("tool_result")(
@@ -182,19 +206,14 @@ describe("tool result scanning", () => {
 		expect(bash.content[0].text).toContain("[REDACTED:");
 	});
 
-	it("skips entropy detection, but not named rules, for lockfiles", async () => {
+	it.each(["devenv.lock", "pnpm-lock.yaml", "unrelated.lock"])("keeps credential detection in %s", async (path) => {
 		const h = createHarness();
-		// Mixed-charset value that entropy detection redacts in ordinary files.
-		const opaque = ["Zx9wQp7Vm4Kd2Rt8+Yb6Nc1", "Hs5Jg3Lf0Eu-_x"].join("");
-		const lockText = `"value": "${opaque}"\n`;
-
-		const ordinary = await h.read(lockText, "notes.txt");
-		const lock = await h.read(lockText, "devenv.lock");
-		const leaked = await h.read(githubPat(), "flake.lock");
-
-		expect(ordinary.content[0].text).toContain("[REDACTED:HIGH-ENTROPY");
-		expect(lock).toBeUndefined();
-		expect(leaked.content[0].text).toContain("[REDACTED:");
+		const digest = `sha256-${createHash("sha256").update("package").digest("base64")}`;
+		const text = `integrity: ${digest}\nclient_secret: ${digest}\n${githubPat()}`;
+		const result = await h.read(text, path);
+		const output = result.content[0].text;
+		expect(output).toContain(`integrity: ${digest}\nclient_secret: [REDACTED:HIGH-ENTROPY`);
+		expect(output).not.toContain(githubPat());
 	});
 });
 
@@ -248,7 +267,7 @@ describe("confirm mode", () => {
 		const readSecret = githubPat("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890");
 		h.select.mockResolvedValueOnce("Allow once");
 		const readResult = await h.read(readSecret, "fixture.txt");
-		expect(readResult.content[0].text).toBe(readSecret);
+		expect(readResult).toBeUndefined();
 
 		h.select.mockResolvedValueOnce("Redact");
 		await h.hook("tool_result")(
@@ -257,21 +276,6 @@ describe("confirm mode", () => {
 		);
 		expect(h.select).toHaveBeenCalledTimes(3);
 		expect(h.confirm).not.toHaveBeenCalled();
-	});
-
-	it("remembers an allowed value for the current session, including extension reloads", async () => {
-		const h = createHarness();
-		await h.run("confirm");
-		const secret = githubPat();
-		h.select.mockResolvedValueOnce("Allow for this session");
-
-		const first = await h.provider({ prompt: secret });
-		h.hook("session_start")({ reason: "reload" }, h.ctx);
-		const second = await h.provider({ prompt: secret });
-
-		expect(first).toBeUndefined();
-		expect(second).toBeUndefined();
-		expect(h.select).toHaveBeenCalledTimes(1);
 	});
 
 	it("shares one allow-once decision across tool-result content items", async () => {
@@ -292,8 +296,7 @@ describe("confirm mode", () => {
 			h.ctx,
 		);
 
-		expect(result.content[0].text).toBe(secret);
-		expect(result.content[1].text).toContain(secret);
+		expect(result).toBeUndefined();
 		expect(h.select).toHaveBeenCalledTimes(1);
 	});
 
@@ -316,7 +319,7 @@ describe("confirm mode", () => {
 	});
 
 	it("keeps the value redacted and explains why when a project decision cannot be saved", async () => {
-		const cwd = tempDir({ ".secret-scanner.local.json": "{ not json" });
+		const cwd = tempDir({ ".secret-scanner.local.json": `${githubPat()} invalid JSON` });
 		const h = createHarness({ cwd });
 		await h.run("confirm");
 		h.select.mockResolvedValueOnce("Always allow in this project");
@@ -325,6 +328,7 @@ describe("confirm mode", () => {
 
 		expect(result.prompt).toContain("[REDACTED:");
 		expect(h.lastNotify()?.[0]).toContain("Could not save .secret-scanner.local.json");
+		expect(JSON.stringify(h.ctx.ui.notify.mock.calls)).not.toContain(githubPat());
 		expect(h.lastNotify()?.[1]).toBe("error");
 	});
 
@@ -345,20 +349,57 @@ describe("confirm mode", () => {
 		expect(h.confirm).not.toHaveBeenCalled();
 	});
 
-	it("does not ask again when history re-sends an allowed-once value", async () => {
+	it("does not authorize an identical provider field after a one-time tool grant", async () => {
 		const h = createHarness();
 		await h.run("confirm");
 		const secret = githubPat();
-		h.select.mockResolvedValue("Allow once");
-
-		await h.read(secret, "a.txt");
-		const turn1 = await h.provider({ messages: [secret] });
-		const turn2 = await h.provider({ messages: [secret, "next question"] });
-
-		expect(turn1).toBeUndefined();
-		expect(turn2).toBeUndefined();
-		expect(h.select).toHaveBeenCalledTimes(1);
+		h.select.mockResolvedValueOnce("Allow once").mockResolvedValueOnce("Redact");
+		expect(await h.read(secret)).toBeUndefined();
+		expect((await h.provider({ messages: [secret] })).messages[0]).toContain("[REDACTED:");
+		expect(h.select).toHaveBeenCalledTimes(2);
 	});
+
+	it("never caches partially allowed text or sends it headlessly on a later request", async () => {
+		const h = createHarness();
+		await h.run("confirm");
+		const first = githubPat();
+		const second = githubPat("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890");
+		const payload = { prompt: `${first} ${second}` };
+		h.select.mockResolvedValueOnce("Allow once").mockResolvedValueOnce("Redact");
+		const result = await h.provider(payload);
+		expect(result.prompt).toContain(first);
+		expect(result.prompt).not.toContain(second);
+		expect(JSON.stringify([...h.state.textCache])).not.toContain(first);
+		h.ctx.hasUI = false;
+		const headless = await h.provider(payload);
+		expect(headless.prompt).not.toContain(first);
+		expect(headless.prompt).not.toContain(second);
+	});
+
+	it("rechecks entropy-only one-time grants in subsequent provider requests", async () => {
+		const h = createHarness();
+		await h.run("confirm");
+		const payload = { prompt: `signing_key=${createHash("sha256").update("fixture").digest("hex")}` };
+		h.select.mockResolvedValueOnce("Allow once").mockResolvedValueOnce("Redact");
+		expect(await h.provider(payload)).toBeUndefined();
+		expect((await h.provider(payload)).prompt).toContain("signing_key=[REDACTED:HIGH-ENTROPY");
+		expect(h.select).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["Allow for this session", "Always allow in this project"])(
+		"replaces a cached refusal after %s",
+		async (choice) => {
+			const h = createHarness();
+			await h.run("confirm");
+			const secret = githubPat();
+			h.select.mockResolvedValueOnce("Redact").mockResolvedValueOnce(choice);
+			expect((await h.provider({ prompt: secret })).prompt).toContain("[REDACTED:");
+			expect(await h.read(secret)).toBeUndefined();
+			expect(await h.provider({ prompt: secret })).toBeUndefined();
+			expect(h.select).toHaveBeenCalledTimes(2);
+			expect(JSON.stringify([...h.state.textCache])).not.toContain(secret);
+		},
+	);
 
 	it("keeps a redact decision for re-sent history without asking again", async () => {
 		const h = createHarness();
@@ -372,21 +413,6 @@ describe("confirm mode", () => {
 		expect(turn1.messages[0]).toContain("[REDACTED:");
 		expect(turn2.messages[0]).toContain("[REDACTED:");
 		expect(h.select).toHaveBeenCalledTimes(1);
-	});
-
-	it("recovers from a stale lock left by a crashed process", async () => {
-		const cwd = tempDir();
-		const lockPath = join(cwd, ".secret-scanner.local.json.lock");
-		writeFileSync(lockPath, "");
-		const old = new Date(Date.now() - 60_000);
-		utimesSync(lockPath, old, old);
-
-		const h = createHarness({ cwd });
-		await h.run("confirm");
-		h.select.mockResolvedValueOnce("Always allow in this project");
-
-		expect(await h.provider({ p: githubPat() })).toBeUndefined();
-		expect(readFileSync(join(cwd, ".secret-scanner.local.json"), "utf-8")).toContain("sha256:");
 	});
 });
 

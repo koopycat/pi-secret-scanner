@@ -18,7 +18,7 @@
  *   config.ts            – allowlist loading (.gitleaks.toml, .secret-scanner*.json)
  *   local-store.ts       – persisted "Always allow in this project" fingerprints
  *   placeholder-guard.ts – edit/write guard against placeholder write-back
- *   scanner.ts, patterns.ts, entropy.ts, lockfiles.ts – detection
+ *   scanner.ts, patterns.ts, entropy.ts – detection
  */
 
 import { registerCommands } from "./commands.ts";
@@ -38,9 +38,15 @@ export function createSecretScanner(state: ScannerState = createState()): (pi: E
 
 // Pi calls the factory again for `/new`, resume, and fork while reusing this
 // module, so one shared state keeps the mode and counters for the process.
-// `/reload` re-imports the module. Only session fingerprints survive it.
-const SESSION_WHITELIST_KEY = Symbol.for("pi-secret-scanner.sessionWhitelistHashes");
-const processState = globalThis as typeof globalThis & { [SESSION_WHITELIST_KEY]?: Set<string> };
+// `/reload` re-imports the module. Preserve just the session's fingerprints
+// and placeholder labels, not its transcript cache or configuration.
+const SESSION_KEY = Symbol.for("pi-secret-scanner.session");
+type Session = Pick<ScannerState, "sessionWhitelistHashes" | "emittedPlaceholders">;
+const processState = globalThis as typeof globalThis & { [SESSION_KEY]?: Session };
 const state = createState();
-state.sessionWhitelistHashes = processState[SESSION_WHITELIST_KEY] ??= state.sessionWhitelistHashes;
+const session = (processState[SESSION_KEY] ??= {
+	sessionWhitelistHashes: state.sessionWhitelistHashes,
+	emittedPlaceholders: state.emittedPlaceholders,
+});
+Object.assign(state, session);
 export default createSecretScanner(state);

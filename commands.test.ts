@@ -91,19 +91,21 @@ describe("formatStatus", () => {
 			".secret-scanner.json": JSON.stringify({ whitelist: { values: ["v"], paths: ["^x/"] } }),
 		});
 		const h = createHarness({ cwd });
-		await h.provider({ p: githubPat() });
+		const aws = "AKIA" + "IOSFODNN7EXAMPLE";
+		await h.provider({ p: `${githubPat()} ${aws} ${aws}` });
 		h.state.stats.reported = 2;
 		h.state.sessionWhitelistHashes.add("sha256:x");
 
 		const status = formatStatus(h.state);
 
-		expect(status).toContain("Findings:    1 (+2 report-only)");
-		expect(status).toContain("Redactions:  1");
+		expect(status).toContain("Findings:    3 (+2 report-only)");
+		expect(status).toContain("Redactions:  3");
 		expect(status).toContain("Values wl:   1");
 		expect(status).toContain("Hash wl:     1");
 		expect(status).toContain("Paths wl:    1");
-		expect(status).toContain("GitHub Personal Access Token (classic): 1");
+		expect(status).toContain("AWS Access Key ID: 2\n  GitHub Personal Access Token (classic): 1");
 		expect(status).not.toContain(githubPat());
+		expect(status).not.toContain(aws);
 	});
 
 	it("marks disabled mode and missing allowlists", async () => {

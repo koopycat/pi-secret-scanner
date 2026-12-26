@@ -34,7 +34,28 @@ describe("foreignPlaceholders", () => {
 
 	it("allows placeholders the file already contains literally", () => {
 		const call = { toolName: "write", input: { path: "a", content: `docs: ${P}` } };
-		expect(foreignPlaceholders(call, emitted, "/p", () => `old docs: ${P}`)).toEqual([]);
+		expect(foreignPlaceholders(call, emitted, "/p", () => `old heading\n  docs: ${P}\r\n`)).toEqual([]);
+	});
+
+	it("does not let a literal example authorize replacing a real value", () => {
+		const file = () => `example: ${P}\ntoken=real`;
+		for (const content of [`token=${P}`, `example: ${P}\nexample: ${P}`, `example: ${P}\ntoken=${P}`]) {
+			expect(
+				foreignPlaceholders({ toolName: "write", input: { path: "a", content } }, emitted, "/p", file),
+			).toEqual([P]);
+		}
+	});
+
+	it("checks each edit against its own old text, including single-edit input", () => {
+		const file = () => `example: ${P}\ntoken=real`;
+		const change = { oldText: "token=real", newText: `token=${P}` };
+		const example = { oldText: `example: ${P}`, newText: "example removed" };
+		for (const input of [
+			{ path: "a", ...change },
+			{ path: "a", edits: [example, change] },
+		]) {
+			expect(foreignPlaceholders({ toolName: "edit", input }, emitted, "/p", file)).toEqual([P]);
+		}
 	});
 
 	it("ignores placeholders the scanner never emitted", () => {
@@ -62,6 +83,11 @@ describe("foreignPlaceholders", () => {
 				noFile,
 			),
 		).toEqual([]);
+	});
+
+	it("does not treat a directory as literal file content", () => {
+		const call = { toolName: "write", input: { path: ".", content: P } };
+		expect(foreignPlaceholders(call, emitted, process.cwd())).toEqual([P]);
 	});
 
 	it("reads the resolved target path", () => {

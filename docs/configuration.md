@@ -32,13 +32,15 @@ Create `.secret-scanner.json`:
 | `paths`         | Skips immediate `read` tool-result scanning for matching paths. The final provider request is still scanned. |
 | `disable_rules` | Disables named scanner rules. Use this only when their protection is not needed.                             |
 
-Problems are shown in Pi when the session starts and on `/secret-scanner reload` (standard error without a UI). An invalid regular expression drops only that entry; invalid JSON or TOML drops only that file.
+Problems are shown in Pi when the session starts and on `/secret-scanner reload` (standard error without a UI). Invalid regular expressions and patterns that match the empty string are ignored individually. Invalid JSON or TOML drops only that file.
 
 ## Local decisions from confirm mode
 
 Choosing **Always allow in this project** in confirm mode writes only a SHA-256 fingerprint to `.secret-scanner.local.json`. The file is created with owner-only permissions. In a Git repository, including a linked worktree, the scanner adds it to the `info/exclude` file resolved by Git without editing the shared `.gitignore`; this package also ignores the filename itself.
 
 The local file is merged with the primary configuration. It is intentionally separate from `.secret-scanner.json`, which remains suitable for reviewed, shareable configuration. Never commit the local file or put plaintext credentials in either file.
+
+If another process is saving a decision, the scanner waits briefly and then keeps the value redacted. A lock is never removed based on age. If a crashed process left `.secret-scanner.local.json.lock` behind, remove it only after confirming that no Pi process is saving decisions in that project.
 
 ## Gitleaks allowlist compatibility
 
@@ -55,9 +57,11 @@ Both `[allowlist]` and `[[allowlists]]` are accepted. The supported fields are:
 
 | Gitleaks field | Scanner behavior                            |
 | -------------- | ------------------------------------------- |
-| `stopwords`    | Case-insensitive substrings of the value.   |
+| `stopwords`    | Exact, case-sensitive values only.          |
 | `regexes`      | Applied to detected values.                 |
 | `paths`        | Applied to paths passed to the `read` tool. |
+
+Unlike Gitleaks, a stopword inside a longer credential does not allow it. Use a narrowly anchored regex for deliberately variable values. Only OR groups are supported. Groups with other conditions, such as `AND`, are skipped with a warning rather than applied more broadly.
 
 This is allowlist compatibility, not general Gitleaks configuration support. Rule definitions and other Gitleaks settings are ignored. Expressions are evaluated by JavaScript's regular-expression engine; leading `(?i)`, `(?m)`, and `(?s)` flags are translated where possible.
 

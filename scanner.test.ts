@@ -407,7 +407,7 @@ describe("SECRET_PATTERNS", () => {
 		// not detected.
 		const rejected =
 			match !== null &&
-			p.rejectValue?.(p.secretGroup === undefined ? match[0] : (match[p.secretGroup] ?? "")) === true;
+			p.rejectValue?.(p.secretGroup === undefined ? match[0] : (match[p.secretGroup] ?? ""), match) === true;
 		expect(!match || rejected, `"${name}" should NOT detect "${text}"`).toBe(true);
 	}
 
@@ -1144,6 +1144,27 @@ describe("false-positive fixes keep credential detection", () => {
 		}
 	});
 
+	it("preserves multiline credential and Basic auth context ahead of safe shapes", () => {
+		for (const value of [gitSha40(), "sha256-" + "GFWjsEND/vk4PRNpiyo1FneHG5TdZej1FCHQjqh3UGg="]) {
+			const result = scanText(`client_secret:\n  ${value}`, { patterns: [] });
+			expect(result.redacted).toMatch(/^client_secret:\n  \[REDACTED:[^\]]+\]$/);
+		}
+		expect(scanText(`Authorization: Basic ${gitSha40()}`).redactions[0]?.context).toBe("basic-auth");
+	});
+
+	it("does not reuse public metadata as a credential field even with a warm cache", () => {
+		const options = { textCache: new Map() };
+		for (const value of [gitSha40(), highEntropyBase64(), `sha256:${gitSha64()}`]) {
+			const fields = { metadata: value, apiKey: value, signature: [value] };
+			const output = scanObject(fields, options).redactedObject;
+			expect(output).toEqual({
+				metadata: value,
+				apiKey: expect.stringContaining("[REDACTED:"),
+				signature: [expect.stringContaining("[REDACTED:")],
+			});
+		}
+	});
+
 	it("still redacts a credential-flag path mapping", () => {
 		const opaque = ["Zx9wQp7/Vm4Kd2Rt8", "Yb6Nc1Hs5Jg3Lf0Eu"].join("");
 		const text = `run "--token=${opaque}"`;
@@ -1162,10 +1183,51 @@ describe("false-positive fixes keep credential detection", () => {
 		expect(scanText(url).redactions[0]?.type).toBe("URL with Embedded Credentials");
 	});
 
-	it("still detects literal passwords that resemble code", () => {
-		for (const value of ["Hunter2[1]xyzabc", "correct.horse.battery-staple"]) {
-			const text = `password=${value}`;
-			expect(scanText(text, { useEntropy: false }).redactions, text).toHaveLength(1);
+	it("requires real member access or a complete lookup before ignoring source expressions", () => {
+		for (const expression of [
+			"session!.token",
+			'os.environ["OPENAI_API_KEY"]',
+			"parser.tokens[len(parser.tokens)-2]",
+		]) {
+			const text = `password=${expression}`;
+			expect(scanText(text).redacted).toBe(text);
+		}
+	});
+
+	it("redacts complete literal passwords containing punctuation or brackets", () => {
+		for (const value of [
+			"Winter" + "2026!",
+			"Hunter2[1]xyzabc",
+			"Winter[April]2026!",
+			"correct.horse.battery-staple",
+			"user.name[abc]",
+		]) {
+			for (const quote of ["", '"']) {
+				const text = `password=${quote}${value}${quote}`;
+				expect(scanText(text, { useEntropy: false }).redacted).toBe(
+					`password=${quote}[REDACTED:GENERIC_PASSWORD_ASSIGNMENT]${quote}`,
+				);
+			}
+		}
+	});
+
+	it("keeps credential array scope across elements and nested arrays, not sibling metadata", () => {
+		const hash = gitSha40();
+		const value = highEntropyBase64();
+		const fields = { access_token: [hash, 'quoted ] and "', [value, hash]], commit: hash, metadata: [hash] };
+		const redacted = scanObject(fields).redactedObject;
+		expect(redacted).toEqual({
+			access_token: [
+				"[REDACTED:HIGH-ENTROPY_HEX]",
+				'quoted ] and "',
+				["[REDACTED:HIGH-ENTROPY_BASE64]", "[REDACTED:HIGH-ENTROPY_HEX]"],
+			],
+			commit: hash,
+			metadata: [hash],
+		});
+		for (const indent of [0, 2]) {
+			const serialized = JSON.stringify(fields, null, indent);
+			expect(scanText(serialized).redacted).toBe(JSON.stringify(redacted, null, indent));
 		}
 	});
 });

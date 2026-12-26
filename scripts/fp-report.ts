@@ -12,11 +12,12 @@
  * secrets; --show-values prints them truncated. Requires Node >= 22.18.
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 
-import { isLockfile } from "../lockfiles.ts";
 import { scanText } from "../scanner.ts";
+
+import type { Dirent, Stats } from "node:fs";
 
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".venv", "target", "dist", ".direnv"]);
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -30,17 +31,41 @@ if (roots.length === 0) {
 	process.exit(2);
 }
 
+const skipped = { symlinks: 0, unreadable: 0, excluded: 0, oversized: 0, binary: 0, special: 0 };
+
 function* walk(path: string): Generator<string> {
-	const stat = statSync(path);
-	if (stat.isFile()) {
-		yield path;
+	let stat: Stats;
+	try {
+		stat = lstatSync(path);
+	} catch {
+		skipped.unreadable++;
 		return;
 	}
-	if (!stat.isDirectory()) return;
-	for (const entry of readdirSync(path, { withFileTypes: true })) {
-		if (entry.isDirectory() && SKIPPED_DIRECTORIES.has(entry.name)) continue;
-		// .env files are expected to hold secrets; they are not false positives.
-		if (entry.name.startsWith(".env")) continue;
+	if (stat.isSymbolicLink()) {
+		skipped.symlinks++;
+		return;
+	}
+	if (stat.isFile()) {
+		if (stat.size > MAX_FILE_BYTES) skipped.oversized++;
+		else yield path;
+		return;
+	}
+	if (!stat.isDirectory()) {
+		skipped.special++;
+		return;
+	}
+	let entries: Dirent[];
+	try {
+		entries = readdirSync(path, { withFileTypes: true });
+	} catch {
+		skipped.unreadable++;
+		return;
+	}
+	for (const entry of entries) {
+		if (entry.name.startsWith(".env") || (entry.isDirectory() && SKIPPED_DIRECTORIES.has(entry.name))) {
+			skipped.excluded++;
+			continue;
+		}
 		yield* walk(join(path, entry.name));
 	}
 }
@@ -56,14 +81,22 @@ let bytes = 0;
 const started = performance.now();
 
 for (const root of roots) {
-	for (const file of walk(root)) {
-		if (statSync(file).size > MAX_FILE_BYTES) continue;
-		const text = readFileSync(file, "utf-8");
-		if (text.includes("\u0000")) continue; // binary
+	for (const file of walk(resolve(root))) {
+		let data: Buffer;
+		try {
+			data = readFileSync(file);
+		} catch {
+			skipped.unreadable++;
+			continue;
+		}
+		if (data.includes(0)) {
+			skipped.binary++;
+			continue;
+		}
 		files++;
-		bytes += text.length;
+		bytes += data.length;
 
-		const result = scanText(text, { useEntropy: !isLockfile(file) });
+		const result = scanText(data.toString("utf-8"));
 		const replaced = new Set(result.redactions);
 		for (const finding of result.findings) {
 			const action = replaced.has(finding) ? "replace" : "report ";
@@ -80,7 +113,12 @@ for (const root of roots) {
 }
 
 const elapsed = Math.round(performance.now() - started);
-console.log(`${files} files, ${(bytes / 1e6).toFixed(1)} MB, ${elapsed} ms\n`);
+console.log(`${files} ${files === 1 ? "file" : "files"}, ${(bytes / 1e6).toFixed(1)} MB, ${elapsed} ms`);
+console.log(
+	`Skipped: ${Object.entries(skipped)
+		.map(([reason, count]) => `${reason}=${count}`)
+		.join(", ")}\n`,
+);
 const sorted = [...groups.entries()].sort(([a, ga], [b, gb]) => a.localeCompare(b) || gb.count - ga.count);
 for (const [key, group] of sorted) {
 	console.log(`${String(group.count).padStart(7)}  ${key}`);

@@ -21,10 +21,10 @@ Detection combines rules for known credential formats with entropy-based detecti
 
 ## Install
 
-Requires Pi `0.74.0` or newer.
+**Breaking change since v0.2.5:** this branch requires Pi `1.11.0` or newer, up from `0.99.2`. This is the new support and CI baseline. Upgrade Pi before switching from the pinned release below to this branch.
 
 ```bash
-pi install git:github.com/koopycat/pi-secret-scanner@v0.2.4
+pi install git:github.com/koopycat/pi-secret-scanner@v0.2.5
 ```
 
 The versioned tag keeps your installation reproducible. Check [Releases](https://github.com/koopycat/pi-secret-scanner/releases) and install a newer tag when you choose to upgrade.
@@ -32,7 +32,7 @@ The versioned tag keeps your installation reproducible. Check [Releases](https:/
 To remove it:
 
 ```bash
-pi remove git:github.com/koopycat/pi-secret-scanner@v0.2.4
+pi remove git:github.com/koopycat/pi-secret-scanner@v0.2.5
 ```
 
 Pi packages execute local code. Review third-party package source before installation.
@@ -83,7 +83,7 @@ See [Configuration](docs/configuration.md) for all fields, precedence rules, and
 ## Security boundaries
 
 - Detection can produce false positives and false negatives.
-- Tool results are scanned immediately; entropy detection is skipped for lockfiles read with `read`, while named rules still apply.
+- Tool results, including lockfile contents, are scanned immediately.
 - File-path fields, image bytes, and provider replay signatures are intentionally left unchanged.
 - `warn` mode does **not** prevent secrets from being sent.
 - Allowlisted paths skip immediate `read` result scanning, but the final provider request is still scanned.
