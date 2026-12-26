@@ -3,8 +3,8 @@
  *
  * All state lives in one explicit object. The published extension shares a
  * single instance per process (see index.ts), so the mode, counters, and
- * session decisions survive `/new`, resume, and fork just as module-level
- * variables did. Tests create a fresh instance per harness.
+ * toggles survive `/new`, resume, and fork. Session decisions do not.
+ * Tests create a fresh instance per harness.
  */
 
 import { createHash } from "node:crypto";
@@ -72,6 +72,7 @@ export function createState(): ScannerState {
 export function reloadWhitelist(state: ScannerState, cwd: string): string[] {
 	const loaded = loadWhitelist(cwd);
 	state.whitelist = loaded.whitelist;
+	state.textCache.clear();
 	return loaded.errors;
 }
 
@@ -91,24 +92,18 @@ export function secretFingerprint(value: string): string {
 }
 
 export interface ScanRequest {
-	/** Fingerprints allowed for this single operation (confirm mode). */
+	/** Set after confirmation, empty if no one-time grants were made. */
 	allowOnce?: ReadonlySet<string>;
-	/** Confirm mode: the result reflects the user's decisions and may be cached. */
-	decided?: boolean;
-	/** Run the entropy fallback for this scan; defaults to the global toggle. */
-	entropy?: boolean;
 	/** New content (a tool result): confirm mode asks about it even if identical text was decided before. */
 	fresh?: boolean;
 }
 
 export function buildScanOptions(state: ScannerState, request: ScanRequest = {}): ScanOptions {
-	const scanEntropy = state.useEntropy && request.entropy !== false;
 	const { whitelist } = state;
 	return {
-		useEntropy: scanEntropy,
+		useEntropy: state.useEntropy,
 		patterns: SECRET_PATTERNS,
 		whitelist: whitelist?.values,
-		whitelistSubstrings: whitelist?.valueSubstrings,
 		whitelistRegexes: whitelist?.valueRegexes,
 		whitelistHashes: new Set([
 			...(whitelist?.valueHashes ?? []),
@@ -118,14 +113,11 @@ export function buildScanOptions(state: ScannerState, request: ScanRequest = {})
 		hashWhitelistValue: secretFingerprint,
 		disabledRules: whitelist?.disabledRules,
 		textCache: state.textCache,
-		// Entropy-free scans produce different results for the same text.
-		textCacheKey: (text) => (scanEntropy ? sha256Hex(text) : `no-entropy:${sha256Hex(text)}`),
+		textCacheKey: sha256Hex,
 		textCacheMaxEntries: TEXT_CACHE_LIMIT,
-		// Confirm mode reuses earlier results for re-sent history, which already
-		// reflect the user's decisions, so the same content never prompts twice.
-		// New tool output is a new occurrence and is always asked about. An
-		// undecided result is cached only when it has nothing to decide.
+		// Reuse safe redactions for history, never grants. New tool output is
+		// always fresh. Until the user decides, cache only clean text.
 		cacheRead: state.mode !== "confirm" || !request.fresh,
-		cacheWrite: state.mode !== "confirm" || request.decided ? true : "clean",
+		cacheWrite: state.mode === "confirm" && !request.allowOnce ? "clean" : true,
 	};
 }

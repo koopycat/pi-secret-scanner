@@ -30,12 +30,13 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // ── Synthetic secrets (concatenated so this file never matches the scanner) ──
 const fakeAwsKey = "AKIA" + "IOSFODNN7EXAMPLE"; // documented AWS example key
 const promptSecret = "s3cr3t-" + "prompt-" + "value-x9";
+const lockSecret = "sha256-" + "GFWjsEND/vk4PRNpiyo1FneHG5TdZej1FCHQjqh3UGg=";
 
 // ── Isolated environment ─────────────────────────────────────────────────────
 const workDir = mkdtempSync(join(tmpdir(), "pi-secret-scanner-smoke-"));
 const agentDir = join(workDir, "agent");
 const sessionDir = join(workDir, "sessions");
-const secretFile = join(workDir, "planted-secret.txt");
+const secretFile = join(workDir, "planted-secret.lock");
 mkdirSync(agentDir, { recursive: true });
 mkdirSync(sessionDir, { recursive: true });
 
@@ -57,7 +58,10 @@ writeFileSync(
 	}),
 );
 
-writeFileSync(secretFile, `# planted for the smoke test\nAWS_ACCESS_KEY_ID=${fakeAwsKey}\n`);
+writeFileSync(
+	secretFile,
+	`# planted for the smoke test\nAWS_ACCESS_KEY_ID=${fakeAwsKey}\nclient_secret: ${lockSecret}\n`,
+);
 
 const prompt =
 	`Read the file ${secretFile} and summarize it in one sentence. ` +
@@ -150,6 +154,13 @@ check(
 	outbound,
 );
 check(!outbound.includes(fakeAwsKey), "file secret never reached the provider", outbound);
+check(
+	outbound.includes("client_secret: [REDACTED:HIGH-ENTROPY") &&
+		!outbound.includes(lockSecret) &&
+		!`${result.stdout}${result.stderr}`.includes(lockSecret),
+	"lockfile credential was redacted before Pi output and provider delivery",
+	outbound,
+);
 check(
 	outbound.includes("Secret scanner: values shown as [REDACTED:TYPE]"),
 	"before_agent_start added the placeholder note to the system prompt",

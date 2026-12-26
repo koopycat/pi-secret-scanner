@@ -5,7 +5,7 @@
 
 import { LOCAL_CONFIG_NAME } from "./config.ts";
 import { applyConfig } from "./feedback.ts";
-import { persistProjectFingerprint } from "./local-store.ts";
+import { LocalConfigError, persistProjectFingerprint } from "./local-store.ts";
 import { formatConfirmFindings } from "./scanner.ts";
 import { secretFingerprint } from "./state.ts";
 
@@ -43,13 +43,17 @@ export async function chooseConfirmActions(
 			allowOnce.add(fingerprint);
 		} else if (choice === CONFIRM_ALLOW_SESSION) {
 			state.sessionWhitelistHashes.add(fingerprint);
+			state.textCache.clear();
 		} else if (choice === CONFIRM_ALLOW_PROJECT) {
 			try {
 				await persistProjectFingerprint(ctx.cwd, fingerprint);
 				applyConfig(state, ctx);
 				ctx.ui.notify(`Saved fingerprint to ${LOCAL_CONFIG_NAME}; plaintext was not stored`, "info");
 			} catch (error) {
-				const reason = error instanceof Error ? error.message : String(error);
+				const reason =
+					error instanceof LocalConfigError
+						? error.message
+						: "check the local configuration and file permissions";
 				ctx.ui.notify(`Could not save ${LOCAL_CONFIG_NAME}; keeping the value redacted: ${reason}`, "error");
 			}
 		}

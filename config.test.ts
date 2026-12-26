@@ -52,7 +52,7 @@ describe("loadWhitelist", () => {
 		expect(whitelist?.disabledRules).toEqual(new Set(["JSON Web Token"]));
 	});
 
-	it("reads both [allowlist] and [[allowlists]] and lowercases stopwords", () => {
+	it("reads both [allowlist] and [[allowlists]] and preserves stopword case", () => {
 		const cwd = tempDir({
 			".gitleaks.toml": [
 				"[allowlist]",
@@ -65,7 +65,7 @@ describe("loadWhitelist", () => {
 		});
 		const { whitelist } = loadWhitelist(cwd);
 
-		expect(whitelist?.valueSubstrings).toEqual(["example"]);
+		expect(whitelist?.values).toEqual(new Set(["EXAMPLE"]));
 		expect(whitelist?.valueRegexes[0]?.flags).toBe("i");
 		expect(whitelist?.pathRegexes.map(String)).toEqual(["/^test\\//"]);
 	});
@@ -78,8 +78,7 @@ describe("loadWhitelist", () => {
 		});
 		const { whitelist } = loadWhitelist(cwd);
 
-		expect(whitelist?.valueSubstrings).toEqual(["a"]);
-		expect(whitelist?.values).toEqual(new Set(["b"]));
+		expect(whitelist?.values).toEqual(new Set(["a", "b"]));
 		expect(whitelist?.valueHashes).toEqual(new Set(["sha256:c"]));
 	});
 
@@ -107,9 +106,9 @@ describe("loadWhitelist", () => {
 		expect(whitelist?.pathRegexes).toEqual([]);
 		expect(whitelist?.values).toEqual(new Set(["v"]));
 		expect(errors).toEqual([
-			expect.stringContaining('value_regexes: ignored invalid regex "(unclosed"'),
-			".secret-scanner.json value_regexes: ignored non-string entry 42",
-			".secret-scanner.json paths: ignored non-string entry null",
+			".secret-scanner.json: value_regexes[0]: ignored invalid regex",
+			".secret-scanner.json: value_regexes[1]: ignored non-string entry",
+			".secret-scanner.json: paths[0]: ignored non-string entry",
 		]);
 	});
 
@@ -161,9 +160,24 @@ describe("configuration in the extension", () => {
 		expect(await createHarness({ cwd }).provider({ p: secret })).toBeUndefined();
 	});
 
-	it("matches gitleaks stopwords as case-insensitive substrings of detected values", async () => {
-		const cwd = tempDir({ ".gitleaks.toml": '[allowlist]\nstopwords = ["KLMNOP"]\n' });
-		expect(await createHarness({ cwd }).provider({ p: githubPat() })).toBeUndefined();
+	it("only accepts exact stopwords, not fragments or different casing", async () => {
+		const allowed = githubPat();
+		const other = githubPat("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890");
+		const cwd = tempDir({ ".gitleaks.toml": `[allowlist]\nstopwords = ["ghp_", "KLMNOP", "${allowed}"]\n` });
+		const result = await createHarness({ cwd }).provider({ allowed, other });
+		expect(result.allowed).toBe(allowed);
+		expect(result.other).toContain("[REDACTED:");
+	});
+
+	it("does not turn conditional or empty patterns into global exceptions", async () => {
+		const cwd = tempDir({
+			".gitleaks.toml": '[[allowlists]]\ncondition = "AND"\nregexes = ["^ghp_"]\npaths = ["^test/"]',
+			".secret-scanner.json": json({ value_regexes: [".*"], paths: [""] }),
+		});
+		const h = createHarness({ cwd });
+		expect(h.lastNotify()?.[0]).toContain("unsupported allowlist condition");
+		expect(h.lastNotify()?.[0]).toContain("matching the empty string");
+		expect((await h.read(githubPat(), "src/config")).content[0].text).toContain("[REDACTED:");
 	});
 
 	it("shows configuration problems in the UI and still applies valid entries", async () => {
@@ -172,21 +186,35 @@ describe("configuration in the extension", () => {
 		const h = createHarness({ cwd });
 
 		expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-			expect.stringContaining('ignored invalid regex "(unclosed"'),
+			expect.stringContaining("value_regexes[0]: ignored invalid regex"),
 			"error",
 		);
 		expect(await h.provider({ p: secret })).toBeUndefined();
 	});
 
-	it("reports configuration problems on stderr without a UI", () => {
+	it("never echoes invalid configuration into notifications or stderr", () => {
+		const secret = githubPat();
+		const cwd = tempDir({
+			".gitleaks.toml": `[allowlist]\nregexes = ["${secret}`,
+			".secret-scanner.json": json({ value_regexes: [`(${secret}`, { secret }] }),
+			".secret-scanner.local.json": `${secret} invalid JSON`,
+		});
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-		const cwd = tempDir({ ".secret-scanner.json": "{ nope" });
-		createHarness({ cwd, hasUI: false });
-
-		expect(error).toHaveBeenCalledWith(
-			expect.stringContaining("[secret-scanner] Secret scanner configuration problems"),
-		);
-		error.mockRestore();
+		try {
+			const interactive = createHarness({ cwd });
+			createHarness({ cwd, hasUI: false });
+			for (const messages of [interactive.ctx.ui.notify.mock.calls, error.mock.calls]) {
+				const output = JSON.stringify(messages);
+				expect(output).toContain("Secret scanner configuration problems");
+				expect(output).toContain("could not read or parse TOML");
+				expect(output).toContain("value_regexes[0]: ignored invalid regex");
+				expect(output).toContain("value_regexes[1]: ignored non-string entry");
+				expect(output).toContain("could not read or parse JSON");
+				expect(output).not.toContain(secret);
+			}
+		} finally {
+			error.mockRestore();
+		}
 	});
 
 	it("picks up edited configuration on /secret-scanner reload", async () => {

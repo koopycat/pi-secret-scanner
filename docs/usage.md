@@ -31,7 +31,7 @@ Interactive confirmation dialogs intentionally show each complete detected value
 Each value offers four choices:
 
 - **Redact** replaces it for the current operation.
-- **Allow once** leaves it unchanged for the current operation. Re-sending the same message or tool output in later turns reuses the decision; new tool output containing the value asks again.
+- **Allow once** leaves the value unchanged only for the current tool result or provider request. A later request, including one that replays the same history, asks again. Allowing a tool result into history does not authorize sending it to the provider.
 - **Allow for this session** remembers an in-memory SHA-256 fingerprint across `/reload`. Starting, resuming, or forking another session, or quitting Pi, clears these allowances.
 - **Always allow in this project** saves only a fingerprint in `.secret-scanner.local.json` and applies it immediately. The plaintext value is not persisted.
 

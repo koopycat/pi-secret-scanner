@@ -16,6 +16,7 @@ import { createSecretScanner } from "../index.ts";
 import { createState } from "../state.ts";
 
 import type { ScannerState } from "../state.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Handler = (...args: any[]) => any;
 
@@ -38,13 +39,19 @@ export interface HarnessOptions {
 	cwd?: string;
 	state?: ScannerState;
 	hasUI?: boolean;
-	/** Fire session_start on creation (default true). */
-	start?: boolean;
 }
 
 export function createHarness(options: HarnessOptions = {}) {
-	const cwd = options.cwd ?? tempDir();
 	const state = options.state ?? createState();
+	return { state, ...mountExtension(createSecretScanner(state), options) };
+}
+
+/** Mount the actual entry point when exercising a Pi module reload. */
+export function mountExtension(
+	factory: (pi: ExtensionAPI) => void,
+	{ cwd = tempDir(), hasUI = true }: Pick<HarnessOptions, "cwd" | "hasUI"> = {},
+	reason = "startup",
+) {
 	const handlers = new Map<string, Handler>();
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const pi = {
@@ -55,13 +62,15 @@ export function createHarness(options: HarnessOptions = {}) {
 			commands.set(name, command);
 		},
 	};
-	createSecretScanner(state)(pi as any);
+	// This test double implements only the two registration methods the scanner uses.
+	const api = pi as unknown as ExtensionAPI;
+	factory(api);
 
 	const confirm = vi.fn<(...args: string[]) => Promise<boolean>>();
 	const select = vi.fn<(...args: any[]) => Promise<string | undefined>>();
 	const ctx = {
 		cwd,
-		hasUI: options.hasUI ?? true,
+		hasUI,
 		mode: "tui",
 		ui: {
 			confirm,
@@ -84,6 +93,6 @@ export function createHarness(options: HarnessOptions = {}) {
 	const lastNotify = () => ctx.ui.notify.mock.calls.at(-1) as [string, string] | undefined;
 	const lastStatus = () => ctx.ui.setStatus.mock.calls.at(-1)?.[1] as string | undefined;
 
-	if (options.start !== false) hook("session_start")({ reason: "startup" }, ctx);
-	return { state, handlers, commands, confirm, select, ctx, hook, run, read, provider, lastNotify, lastStatus };
+	hook("session_start")({ reason }, ctx);
+	return { handlers, commands, confirm, select, ctx, hook, run, read, provider, lastNotify, lastStatus };
 }

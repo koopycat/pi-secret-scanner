@@ -2,12 +2,11 @@
  * Guards Pi's `edit` and `write` tools against copying redaction
  * placeholders over the real values that still exist on disk.
  *
- * Only placeholders the scanner actually emitted this session count, and
- * only when the target file does not already contain that exact text, so
- * documentation and tests that literally mention placeholders stay editable.
+ * An emitted placeholder is safe to preserve on a literal line. One example
+ * elsewhere in the file is not permission to overwrite an actual secret.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -24,26 +23,22 @@ export function resolveToolPath(cwd: string, filePath: string): string {
 	return resolve(cwd, expanded);
 }
 
-/** Text a write-like tool call would put into the file (or match against it). */
-function writtenTexts(call: WriteCall): string[] {
-	const texts: unknown[] =
-		call.toolName === "write"
-			? [call.input.content]
-			: Array.isArray(call.input.edits)
-				? call.input.edits.flatMap((edit: { oldText?: unknown; newText?: unknown }) => [
-						edit.oldText,
-						edit.newText,
-					])
-				: [];
-	return texts.filter((text): text is string => typeof text === "string");
-}
-
 function readExisting(path: string): string {
 	try {
+		// A special file such as a pipe could stall the tool hook indefinitely.
+		if (!statSync(path).isFile()) return "";
 		return readFileSync(path, "utf-8");
 	} catch {
 		return ""; // New or unreadable file: nothing on disk legitimizes a placeholder.
 	}
+}
+
+function usesEmittedPlaceholder(text: string, emitted: ReadonlySet<string>): boolean {
+	if (!text.includes("[REDACTED:")) return false;
+	for (const [label] of text.matchAll(PLACEHOLDER)) {
+		if (emitted.has(label)) return true;
+	}
+	return false;
 }
 
 /**
@@ -59,16 +54,46 @@ export function foreignPlaceholders(
 	if (emitted.size === 0 || (call.toolName !== "edit" && call.toolName !== "write")) return [];
 	if (typeof call.input.path !== "string") return [];
 
-	const used = new Set<string>();
-	for (const text of writtenTexts(call)) {
-		for (const match of text.matchAll(PLACEHOLDER)) {
-			if (emitted.has(match[0])) used.add(match[0]);
+	const write = call.toolName === "write";
+	const edits = !write && Array.isArray(call.input.edits) ? call.input.edits : [call.input];
+	const blocked = new Set<string>();
+	let existing: string | undefined;
+	for (const edit of edits) {
+		const old = !write && typeof edit.oldText === "string" ? edit.oldText : "";
+		const replacement = write ? edit.content : edit.newText;
+		const next = typeof replacement === "string" ? replacement : "";
+		if (!usesEmittedPlaceholder(old, emitted) && !usesEmittedPlaceholder(next, emitted)) continue;
+
+		existing ??= readFile(resolveToolPath(cwd, call.input.path)).replaceAll("\r\n", "\n");
+		// Only the matched part of an edit can justify its placeholders.
+		const source = write ? existing : old.replaceAll("\r\n", "\n");
+		if (!write && !existing.includes(source)) {
+			for (const [label] of source.matchAll(PLACEHOLDER)) {
+				if (emitted.has(label)) blocked.add(label);
+			}
+		}
+		// Consume literal lines once so duplicating one cannot cover a second
+		// occurrence. Allow unrelated edits, indentation and newline changes.
+		const literals = new Map<string, number>();
+		for (const line of source.split("\n")) {
+			if (!line.includes("[REDACTED:")) continue;
+			const key = line.trim();
+			literals.set(key, (literals.get(key) ?? 0) + 1);
+		}
+		for (const line of next.split("\n")) {
+			if (!line.includes("[REDACTED:")) continue;
+			const key = line.trim();
+			const count = literals.get(key) ?? 0;
+			if (count > 0) {
+				literals.set(key, count - 1);
+				continue;
+			}
+			for (const [label] of line.matchAll(PLACEHOLDER)) {
+				if (emitted.has(label)) blocked.add(label);
+			}
 		}
 	}
-	if (used.size === 0) return [];
-
-	const existing = readFile(resolveToolPath(cwd, call.input.path));
-	return [...used].filter((placeholder) => !existing.includes(placeholder));
+	return [...blocked];
 }
 
 export function blockReason(toolName: string, path: string, placeholders: string[]): string {

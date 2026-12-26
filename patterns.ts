@@ -13,17 +13,28 @@ export interface SecretPattern {
 	/** Capture group containing only the secret. Omit to redact the full match. */
 	secretGroup?: number;
 	/** Return true to skip this match -- used for language-aware FP suppression. */
-	rejectValue?: (value: string) => boolean;
+	rejectValue?: (value: string, match: RegExpExecArray) => boolean;
 	confidence: "high" | "medium";
 }
 
-// Member access includes TypeScript non-null access: `session!.token`.
-const SOURCE_REFERENCE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\?\.|!?\.)[A-Za-z_$][A-Za-z0-9_$]*)*!?$/;
-// Calls, nullish/logical operators, template interpolation, and computed
-// access with a non-literal index (`os.environ[`, `parser.tokens[len(`).
+// A non-null assertion is evidence of code only before member access.
+const SOURCE_REFERENCE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\?\.|!?\.)[A-Za-z_$][A-Za-z0-9_$]*)*$/;
 const SOURCE_EXPRESSION_PREFIX =
-	/^(?:\\+)?(?:`)?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\?\.|!?\.)[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(|\?\?|&&|\|\||=\\?\$\{|\[(?=$|[A-Za-z_$(]))/;
+	/^(?:\\+)?(?:`)?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\?\.|!?\.)[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(|\?\?|&&|\|\||=\\?\$\{)/;
 const MASKED_SECRET = /^[A-Za-z0-9_-]*\*{4,}$/;
+
+// The value capture stops at quotes and closing parentheses. Require a
+// complete, unquoted member lookup, not just a password containing `[`.
+const COMPUTED_ACCESS =
+	/^[A-Za-z_$][\w$]*(?:\.[\w$]+)+\[(?:"[\w.-]+"|'[\w.-]+'|[\w$]+\([\w$.]+\)(?:[+-]\d+)?)\](?=$|[\s,;.])/;
+
+function isComputedAccess(value: string, match: RegExpExecArray): boolean {
+	if (!value.includes("[")) return false;
+	const start = match.index + match[0].indexOf(value);
+	const previous = match.input[start - 1];
+	if (previous === '"' || previous === "'") return false;
+	return COMPUTED_ACCESS.test(match.input.slice(start, start + 256));
+}
 
 export const SECRET_PATTERNS: SecretPattern[] = [
 	// ── PEM private keys ──────────────────────────────────────────────────────
@@ -204,19 +215,21 @@ export const SECRET_PATTERNS: SecretPattern[] = [
 	//   - dotted / optional-chained references (process.env.FOO, opts?.apiKey)
 	//   - nullish/logical source expressions and function calls
 	//   - bare camelCase/PascalCase identifiers (apiKey: kiloToken)
-	// All-lowercase identifier values (password=hunter2) and hyphenated literals
-	// (apiKey: literal-api-key-value) are still detected.
+	// Include paired brackets in literal values; a closing bracket outside
+	// a pair still terminates the value (e.g. the end of a list).
 	{
 		name: "Generic Password Assignment",
-		regex: /(?:^|[\s,;{[(])(?:password|passwd|pwd|secret|token|api[_\-.]?key|auth[_\-.]?key|auth[_\-.]?token|access[_\-.]?token|private[_\-.]?key)\s*[=:]\s*["']?(?!\s*(?:true|false|null|undefined|\$\{|\{\{|<[A-Z_]+>|your[_\-]|xxx|123|test|example|placeholder|changeme|replace))([^\s"',;\]})]{8,})["']?/gim,
+		regex: /(?:^|[\s,;{[(])(?:password|passwd|pwd|secret|token|api[_\-.]?key|auth[_\-.]?key|auth[_\-.]?token|access[_\-.]?token|private[_\-.]?key)\s*[=:]\s*["']?(?!\s*(?:true|false|null|undefined|\$\{|\{\{|<[A-Z_]+>|your[_\-]|xxx|123|test|example|placeholder|changeme|replace))(?=[^\s"',;})]{8,})((?:[^\s"',;[\]})]|\[[^\s"',;[\]})]*\]?)+)["']?/gim,
 		secretGroup: 1,
 		confidence: "medium",
-		rejectValue: (value) =>
+		rejectValue: (value, match) =>
+			value.length < 8 ||
 			// Dotted / optional-chained references: process.env.FOO, opts?.apiKey.
 			SOURCE_REFERENCE.test(value) ||
 			// Truncated source expressions: the assignment matcher stops at whitespace
 			// and quotes, so calls and nullish/logical expressions end here.
 			SOURCE_EXPRESSION_PREFIX.test(value) ||
+			isComputedAccess(value, match) ||
 			// Masked values printed by CLIs are evidence that a secret was withheld,
 			// not credentials that can leak to a provider.
 			MASKED_SECRET.test(value) ||

@@ -8,7 +8,7 @@ import { persistProjectFingerprint } from "./local-store.ts";
 import { tempDir } from "./testing/harness.ts";
 
 const LOCAL = ".secret-scanner.local.json";
-const FAST_LOCK = { attempts: 3, retryMs: 1, staleMs: 10_000 };
+const FAST_LOCK = { attempts: 3, retryMs: 1 };
 
 function gitRepo(): string {
 	const root = tempDir();
@@ -59,23 +59,17 @@ describe("persistProjectFingerprint", () => {
 });
 
 describe("locking", () => {
-	it("waits for a live lock and then gives up with an actionable error", async () => {
-		const cwd = tempDir({ [`${LOCAL}.lock`]: "" });
+	it.each([0, 60_000])("leaves another writer's lock intact even when it is %i ms old", async (ageMs) => {
+		const cwd = tempDir({ [`${LOCAL}.lock`]: "owner" });
+		const lock = join(cwd, `${LOCAL}.lock`);
+		const acquired = new Date(Date.now() - ageMs);
+		utimesSync(lock, acquired, acquired);
 
 		await expect(persistProjectFingerprint(cwd, "sha256:aa", FAST_LOCK)).rejects.toThrow(
-			/locked by another process; remove .*\.lock if none is running/,
+			/locked; remove .*\.lock only after confirming no process is saving decisions/,
 		);
-		expect(existsSync(join(cwd, `${LOCAL}.lock`))).toBe(true); // someone else's lock stays
+		expect(readFileSync(lock, "utf-8")).toBe("owner");
 		expect(existsSync(join(cwd, LOCAL))).toBe(false);
-	});
-
-	it("takes over a stale lock left by a crashed process", async () => {
-		const cwd = tempDir({ [`${LOCAL}.lock`]: "" });
-		const old = new Date(Date.now() - 60_000);
-		utimesSync(join(cwd, `${LOCAL}.lock`), old, old);
-
-		await persistProjectFingerprint(cwd, "sha256:aa", FAST_LOCK);
-		expect(readLocal(cwd).whitelist.value_hashes).toEqual(["sha256:aa"]);
 	});
 
 	it("serializes concurrent writers without losing entries", async () => {

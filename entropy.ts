@@ -242,7 +242,7 @@ function normalizeContextKey(key: string): string {
 		.replace(/[^a-z0-9]+/g, "_");
 }
 
-function isCredentialKey(key: string): boolean {
+export function isCredentialKey(key: string): boolean {
 	const normalized = normalizeContextKey(key);
 	if (CREDENTIAL_KEYS.has(normalized)) return true;
 	if (CREDENTIAL_KEY_SUFFIXES.some((suffix) => normalized === suffix || normalized.endsWith(`_${suffix}`)))
@@ -256,10 +256,34 @@ const VALUE_BOUNDARY = /[\n,;{}[\]()&]/g;
 
 /** The assignment chain that leads directly to the candidate (`token=sha256:`). */
 function assignmentChain(before: string): string {
-	let cut = -1;
-	VALUE_BOUNDARY.lastIndex = 0;
+	let cut = before.lastIndexOf("\n");
+	VALUE_BOUNDARY.lastIndex = cut + 1;
 	while (VALUE_BOUNDARY.exec(before) !== null) cut = VALUE_BOUNDARY.lastIndex - 1;
 	return before.slice(cut + 1);
+}
+
+// A comma separates object fields, but does not end an array's key scope.
+// Track only arrays opened by a credential key inside the bounded window.
+// Quoted delimiters in earlier elements must not close the array.
+function inCredentialArray(before: string): boolean {
+	const first = before.indexOf("[");
+	if (first < 0) return false;
+	let depth = 0;
+	let quote = "";
+	for (let i = first; i < before.length; i++) {
+		const char = before[i];
+		if (depth === 0) {
+			if (char !== "[") continue;
+			const key = keyBefore(before.slice(0, i));
+			if (key && isCredentialKey(key)) depth = 1;
+		} else if (quote) {
+			if (char === "\\") i++;
+			else if (char === quote) quote = "";
+		} else if (char === '"' || char === "'") quote = char;
+		else if (char === "[") depth++;
+		else if (char === "]") depth--;
+	}
+	return depth > 0;
 }
 
 function hasCredentialAssignment(before: string): boolean {
@@ -295,20 +319,11 @@ function startsWithUrlScheme(before: string): boolean {
 	return URL_SCHEME_PREFIX.test(cut === -1 ? before : before.slice(cut + 1));
 }
 
-function classifyOpaqueEntropy(text: string, start: number, bare = false): Pick<EntropyFinding, "action" | "context"> {
-	const before = text.slice(Math.max(0, start - 256), start);
-	// `keyBefore` may cross a newline (`secret:\n  <value>`), but other
-	// assignments only count in the candidate's own assignment chain: a
-	// `PASSWORD=` line must not turn every later value into a credential.
-	const lineBefore = assignmentChain(before);
-	const key = keyBefore(before);
-	const nestedCredential = /(?:^|[\s,;{[(]"?)([A-Za-z0-9_.-]{1,40})["']?\s*[=:]\s*sha(?:1|256):\s*$/i.exec(
-		lineBefore,
-	);
-	const credentialContext =
-		(key !== null && isCredentialKey(key)) ||
-		hasCredentialAssignment(lineBefore) ||
-		(nestedCredential?.[1] !== undefined && isCredentialKey(nestedCredential[1]));
+function classifyOpaqueEntropy(
+	before: string,
+	key: string | null,
+	bare: boolean,
+): Pick<EntropyFinding, "action" | "context"> {
 	const genericHexContext = key !== null && GENERIC_HEX_CONTEXT_KEYS.has(normalizeContextKey(key));
 	// Identifiers embedded in URL path segments are reported, not replaced:
 	// replacing a URL segment corrupts the link, and public URL identifiers
@@ -317,13 +332,7 @@ function classifyOpaqueEntropy(text: string, start: number, bare = false): Pick<
 	// Standalone hex without any key/quote/separator context is report-only:
 	// free prose is full of public hashes, and generated keys pasted as prose
 	// still deserve visibility without corrupting the surrounding text.
-	return credentialContext
-		? { action: "redact", context: "credential-assignment" }
-		: genericHexContext
-			? { action: "report", context: "ambiguous" }
-			: urlPathContext || bare
-				? { action: "report", context: "ambiguous" }
-				: { action: "redact", context: "ambiguous" };
+	return { action: genericHexContext || urlPathContext || bare ? "report" : "redact", context: "ambiguous" };
 }
 
 function isContextuallySafe(candidate: string, text: string, start: number, end: number): boolean {
@@ -363,14 +372,8 @@ function isContextuallySafe(candidate: string, text: string, start: number, end:
 	const relEnd = end - lo;
 	const key = keyBefore(before);
 
-	// Check every assignment before the candidate so nested syntax such as
-	// `token=sha256:<value>` cannot disguise a credential as a public digest.
-	if (hasCredentialAssignment(before)) return false;
-
-	// Git's canonical SHA-1 object IDs commonly appear bare in command output,
-	// where there is no reliable contextual marker. Recognize the exact lowercase
-	// 40-hex shape globally. Keep this below the credential guard so values under
-	// `token=`, `secret=`, and similar keys remain detected.
+	// Only ambiguous candidates get here. Credential assignments were handled
+	// before applying any public-identifier exclusions.
 	if (LOWER_HEX_40.test(candidate)) return true;
 
 	// Package-manager Subresource Integrity hashes are public verification data.
@@ -395,7 +398,7 @@ function isContextuallySafe(candidate: string, text: string, start: number, end:
 
 	// Nix store entries: `<32-char nix-base32 hash>-<name>` directly after a
 	// store directory. The Nix alphabet omits e, o, t, and u.
-	if (/\/$/.test(before) && NIX_STORE_NAME.test(candidate)) return true;
+	if (before.endsWith("/nix/store/") && NIX_STORE_NAME.test(candidate)) return true;
 
 	// Canonical lowercase Git object IDs under explicit public metadata keys.
 	if (key && isGitOidForKey(candidate, key)) return true;
@@ -578,7 +581,7 @@ function containsRecognizedCredential(text: string): boolean {
 			let match: RegExpExecArray | null;
 			while ((match = regex.exec(inspected)) !== null) {
 				const value = pattern.secretGroup === undefined ? match[0] : match[pattern.secretGroup];
-				if (value && !pattern.rejectValue?.(value)) return true;
+				if (value && !pattern.rejectValue?.(value, match)) return true;
 				if (match[0].length === 0) regex.lastIndex++;
 			}
 		}
@@ -588,20 +591,11 @@ function containsRecognizedCredential(text: string): boolean {
 
 function classifyBase64(
 	candidate: string,
-	text: string,
-	start: number,
+	context: EntropyContext,
 ): Pick<EntropyFinding, "action" | "context" | "encoding" | "decodedKind"> {
-	// Keep a bounded amount of preceding syntax so multiline assignments such
-	// as `client_secret:\n  <value>` retain their credential context without
-	// letting an unrelated key arbitrarily far away affect classification.
-	const before = text.slice(Math.max(0, start - 256), start);
-	const key = keyBefore(before);
-	const credentialContext = key !== null && isCredentialKey(key);
-	const basicAuthContext = BASIC_AUTH_BEFORE.test(before);
 	const decoded = decodeCanonicalBase64(candidate);
 
 	let decodedKind: DecodedKind = "invalid";
-	let containsCredential = false;
 	if (decoded) {
 		if (hasRecognizedBinarySignature(decoded.bytes)) {
 			decodedKind = "binary";
@@ -611,28 +605,14 @@ function classifyBase64(
 				decodedKind = "non-printable";
 			} else if (containsRecognizedCredential(decodedText)) {
 				decodedKind = "credential";
-				containsCredential = true;
+				if (context === "ambiguous") context = "encoded-credential";
 			} else {
 				decodedKind = "text";
 			}
 		}
 	}
 
-	const context: EntropyContext = basicAuthContext
-		? "basic-auth"
-		: credentialContext
-			? "credential-assignment"
-			: containsCredential
-				? "encoded-credential"
-				: "ambiguous";
-
-	// Explicit credential and authentication contexts always win. Base64 is
-	// merely an identification signal only when its surrounding context is
-	// ambiguous; a benign-looking decode must not override `token=`, `api_key=`,
-	// or Authorization: Basic.
-	const action: EntropyAction =
-		credentialContext || basicAuthContext || decodedKind === "credential" ? "redact" : "report";
-	return { action, context, encoding: decoded?.encoding, decodedKind };
+	return { action: context === "ambiguous" ? "report" : "redact", context, encoding: decoded?.encoding, decodedKind };
 }
 
 // ── Shannon entropy ────────────────────────────────────────────────────────────
@@ -694,10 +674,16 @@ function extractCandidates(text: string): Array<{ value: string; start: number; 
 	return candidates.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
 }
 
-export function findHighEntropyStrings(text: string): EntropyFinding[] {
+export function findHighEntropyStrings(text: string, credentialField = false): EntropyFinding[] {
 	const findings: EntropyFinding[] = [];
+	// A structured object carries its key outside the value string. Treat a
+	// scalar as one candidate, not just the fragments after a slash or colon.
+	const candidates =
+		credentialField && /^[A-Za-z0-9+/=_-]{16,}$/.test(text)
+			? [{ value: text, start: 0, end: text.length, bare: false }]
+			: extractCandidates(text);
 
-	for (const { value: candidate, start, end, bare } of extractCandidates(text)) {
+	for (const { value: candidate, start, end, bare } of candidates) {
 		const charSet = detectCharSet(candidate);
 		if (!charSet) continue;
 
@@ -711,15 +697,29 @@ export function findHighEntropyStrings(text: string): EntropyFinding[] {
 		const threshold = ENTROPY_THRESHOLDS[charSet];
 		if (entropy < threshold) continue;
 
+		// Preserve an immediate key even across a newline. Other assignments
+		// only count inside the current value, including `token=sha256:...`.
+		const before = text.slice(Math.max(0, start - CONTEXT_BEFORE), start);
+		const key = keyBefore(before);
+		const context: EntropyContext = BASIC_AUTH_BEFORE.test(before)
+			? "basic-auth"
+			: credentialField ||
+				  (key !== null && isCredentialKey(key)) ||
+				  hasCredentialAssignment(before) ||
+				  inCredentialArray(before)
+				? "credential-assignment"
+				: "ambiguous";
 		const classification =
-			charSet === "base64" ? classifyBase64(candidate, text, start) : classifyOpaqueEntropy(text, start, bare);
-
-		// Safe shapes suppress ambiguous candidates. They are overridden only by
-		// an immediate credential/authentication context, not merely because the
-		// decoded bytes happen to resemble a credential.
-		if (isSafe(candidate) && classification.context === "ambiguous") continue;
-
-		if (isContextuallySafe(candidate, text, start, end)) continue;
+			charSet === "base64"
+				? classifyBase64(candidate, context)
+				: context === "ambiguous"
+					? classifyOpaqueEntropy(before, key, bare)
+					: { action: "redact" as const, context };
+		if (
+			classification.context === "ambiguous" &&
+			(isSafe(candidate) || isContextuallySafe(candidate, text, start, end))
+		)
+			continue;
 
 		findings.push({
 			value: candidate,

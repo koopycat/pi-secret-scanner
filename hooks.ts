@@ -21,13 +21,12 @@ import {
 	rememberPlaceholders,
 	updateStatus,
 } from "./feedback.ts";
-import { isLockfile } from "./lockfiles.ts";
 import { blockReason, foreignPlaceholders } from "./placeholder-guard.ts";
 import { scanObject, scanText } from "./scanner.ts";
 import { buildScanOptions, clearRedactionFlash } from "./state.ts";
 
-import type { Finding } from "./scanner.ts";
-import type { ScanRequest, ScannerState } from "./state.ts";
+import type { Finding, ScanOptions } from "./scanner.ts";
+import type { ScannerState } from "./state.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Appended to the system prompt while redaction is active, so the model
@@ -40,7 +39,6 @@ export const REDACTION_NOTE =
 
 export function registerHooks(pi: ExtensionAPI, state: ScannerState): void {
 	pi.on("session_start", (event, ctx) => {
-		state.textCache.clear();
 		if (event.reason !== "reload") {
 			state.sessionWhitelistHashes.clear();
 			state.emittedPlaceholders.clear();
@@ -52,8 +50,10 @@ export function registerHooks(pi: ExtensionAPI, state: ScannerState): void {
 
 	pi.on("session_shutdown", (event, ctx) => {
 		state.textCache.clear();
-		if (event.reason !== "reload") state.sessionWhitelistHashes.clear();
-		state.emittedPlaceholders.clear();
+		if (event.reason !== "reload") {
+			state.sessionWhitelistHashes.clear();
+			state.emittedPlaceholders.clear();
+		}
 		clearRedactionFlash(state);
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
 	});
@@ -95,7 +95,7 @@ export function registerHooks(pi: ExtensionAPI, state: ScannerState): void {
 		if (state.mode === "confirm" && ctx.hasUI && result.freshRedactions.length > 0) {
 			// Cached chunks already carry earlier decisions and never prompt again.
 			const allowOnce = await chooseConfirmActions(state, ctx, result.freshRedactions, "provider request");
-			const decided = scanObject(event.payload, buildScanOptions(state, { allowOnce, decided: true }));
+			const decided = scanObject(event.payload, buildScanOptions(state, { allowOnce }));
 			accountRedactions(state, ctx, decided.freshRedactions, "provider request");
 			rememberPlaceholders(state, decided.redactions);
 			return decided.redactions.length > 0 ? decided.redactedObject : undefined;
@@ -119,48 +119,45 @@ export function registerHooks(pi: ExtensionAPI, state: ScannerState): void {
 
 		state.stats.scans++;
 
-		const request: ScanRequest = { entropy: readPath === null || !isLockfile(readPath), fresh: true };
+		const initialOptions = buildScanOptions(state, { fresh: true });
 		const initialResults = contentItems.map((item) =>
-			item.type === "text" && typeof item.text === "string"
-				? scanText(item.text, buildScanOptions(state, request))
-				: null,
+			item.type === "text" && typeof item.text === "string" ? scanText(item.text, initialOptions) : null,
 		);
 		if (!initialResults.some((result) => result && result.findings.length > 0)) return;
 
-		const confirming = state.mode === "confirm" && ctx.hasUI;
-		const allowOnce = new Set<string>();
-		if (confirming) {
-			// Cached results already carry earlier decisions (and blank values).
-			const undecided = initialResults.flatMap((result) =>
-				result && !result.fromCache ? result.redactions : [],
-			);
-			for (const hash of await chooseConfirmActions(state, ctx, undecided, `${event.toolName} output`)) {
-				allowOnce.add(hash);
-			}
+		let confirmedOptions: ScanOptions | undefined;
+		if (state.mode === "confirm" && ctx.hasUI) {
+			const undecided = initialResults.flatMap((result) => result?.redactions ?? []);
+			const allowOnce = await chooseConfirmActions(state, ctx, undecided, `${event.toolName} output`);
+			confirmedOptions = buildScanOptions(state, { fresh: true, allowOnce });
 		}
 
 		let redactionCount = 0;
 		const allFindings: Finding[] = [];
-		const newContent = contentItems.map((item, index) => {
+		let newContent: typeof contentItems | undefined;
+		for (const [index, item] of contentItems.entries()) {
 			const initialResult = initialResults[index];
-			if (!initialResult || initialResult.findings.length === 0 || item.type !== "text") return item;
+			if (!initialResult || initialResult.findings.length === 0 || item.type !== "text") continue;
 
 			if (!initialResult.fromCache) allFindings.push(...initialResult.findings);
-			if (state.mode === "warn") return item;
+			if (state.mode === "warn") continue;
 
-			const result = confirming
-				? scanText(item.text, buildScanOptions(state, { ...request, allowOnce, decided: true }))
-				: initialResult;
+			const result = confirmedOptions ? scanText(item.text, confirmedOptions) : initialResult;
 			const freshRedactions = result.fromCache ? [] : result.redactions;
 			redactionCount += freshRedactions.length;
 			logRedactions(state, `${event.toolName} tool result`, freshRedactions);
 			rememberPlaceholders(state, result.redactions);
-			return { ...item, text: result.redacted };
-		});
+			if (result.redacted !== item.text) {
+				newContent ??= contentItems.slice();
+				newContent[index] = { ...item, text: result.redacted };
+			}
+		}
 
 		accountFindings(state, allFindings);
 		updateStatus(state, ctx);
-		if (state.mode === "warn") return;
+		// Pi drops structuredContent on a content patch. Only patch changed
+		// text, including cached replacements that count as zero fresh hits.
+		if (!newContent) return;
 
 		state.stats.redactions += redactionCount;
 		flashRedaction(state, ctx, redactionCount, `${event.toolName} result`);

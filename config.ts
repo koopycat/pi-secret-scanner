@@ -27,8 +27,6 @@ export interface WhitelistConfig {
 export interface ResolvedWhitelist {
 	values: Set<string>;
 	valueHashes: Set<string>;
-	/** Gitleaks stopwords: lowercase substrings of a detected value. */
-	valueSubstrings: string[];
 	valueRegexes: RegExp[];
 	pathRegexes: RegExp[];
 	disabledRules: Set<string>;
@@ -40,6 +38,7 @@ export interface LoadedWhitelist {
 }
 
 interface GitleaksAllowlist {
+	condition?: unknown;
 	paths?: unknown[];
 	regexes?: unknown[];
 	stopwords?: unknown[];
@@ -68,10 +67,6 @@ export function toJsRegex(pattern: string): RegExp {
 	return new RegExp(cleaned, flags);
 }
 
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
 /**
  * Compile each pattern independently so one unsupported expression drops only
  * itself, not the whole allowlist file.
@@ -83,15 +78,22 @@ function compileRegexes(
 	errors: string[],
 ): RegExp[] {
 	const compiled: RegExp[] = [];
-	for (const pattern of patterns) {
+	// Never echo input, parser messages or RegExp exceptions: all can
+	// include the sensitive literal that a user was trying to allow.
+	for (const [index, pattern] of patterns.entries()) {
 		if (typeof pattern !== "string") {
-			errors.push(`${label}: ignored non-string entry ${JSON.stringify(pattern)}`);
+			errors.push(`${label}[${index}]: ignored non-string entry`);
 			continue;
 		}
 		try {
-			compiled.push(compile(pattern));
-		} catch (error) {
-			errors.push(`${label}: ignored invalid regex ${JSON.stringify(pattern)} (${errorMessage(error)})`);
+			const regex = compile(pattern);
+			if (regex.test("")) {
+				errors.push(`${label}[${index}]: ignored regex matching the empty string`);
+				continue;
+			}
+			compiled.push(regex);
+		} catch {
+			errors.push(`${label}[${index}]: ignored invalid regex`);
 		}
 	}
 	return compiled;
@@ -101,7 +103,6 @@ function emptyWhitelist(): ResolvedWhitelist {
 	return {
 		values: new Set(),
 		valueHashes: new Set(),
-		valueSubstrings: [],
 		valueRegexes: [],
 		pathRegexes: [],
 		disabledRules: new Set(),
@@ -110,12 +111,7 @@ function emptyWhitelist(): ResolvedWhitelist {
 
 export function whitelistSize(wl: ResolvedWhitelist): number {
 	return (
-		wl.values.size +
-		wl.valueHashes.size +
-		wl.valueSubstrings.length +
-		wl.valueRegexes.length +
-		wl.pathRegexes.length +
-		wl.disabledRules.size
+		wl.values.size + wl.valueHashes.size + wl.valueRegexes.length + wl.pathRegexes.length + wl.disabledRules.size
 	);
 }
 
@@ -130,8 +126,8 @@ function loadGitleaksToml(cwd: string, errors: string[]): ResolvedWhitelist | nu
 	let parsed: Record<string, unknown>;
 	try {
 		parsed = parseToml(readFileSync(configPath, "utf-8"));
-	} catch (error) {
-		errors.push(`${GITLEAKS_CONFIG_NAME}: ${errorMessage(error)}`);
+	} catch {
+		errors.push(`${GITLEAKS_CONFIG_NAME}: could not read or parse TOML`);
 		return null;
 	}
 
@@ -141,17 +137,19 @@ function loadGitleaksToml(cwd: string, errors: string[]): ResolvedWhitelist | nu
 	all.push(...(asArray(parsed.allowlists) as GitleaksAllowlist[]));
 
 	const resolved = emptyWhitelist();
-	for (const al of all) {
-		// Gitleaks matches stopwords as case-insensitive substrings of the secret.
-		for (const word of asArray(al.stopwords)) {
-			if (typeof word === "string" && word) resolved.valueSubstrings.push(word.toLowerCase());
+	for (const [index, al] of all.entries()) {
+		const group = `${GITLEAKS_CONFIG_NAME}: allowlist group ${index + 1}`;
+		// Combining a restricted group into the global OR list would broaden it.
+		if (al.condition !== undefined && al.condition !== "OR" && al.condition !== "||") {
+			errors.push(`${group}: ignored unsupported allowlist condition`);
+			continue;
 		}
-		resolved.valueRegexes.push(
-			...compileRegexes(asArray(al.regexes), toJsRegex, `${GITLEAKS_CONFIG_NAME} regexes`, errors),
-		);
-		resolved.pathRegexes.push(
-			...compileRegexes(asArray(al.paths), toJsRegex, `${GITLEAKS_CONFIG_NAME} paths`, errors),
-		);
+		// A common prefix or a short fragment must not allow unrelated tokens.
+		for (const word of asArray(al.stopwords)) {
+			if (typeof word === "string" && word) resolved.values.add(word);
+		}
+		resolved.valueRegexes.push(...compileRegexes(asArray(al.regexes), toJsRegex, `${group} regexes`, errors));
+		resolved.pathRegexes.push(...compileRegexes(asArray(al.paths), toJsRegex, `${group} paths`, errors));
 	}
 	return whitelistSize(resolved) > 0 ? resolved : null;
 }
@@ -163,8 +161,8 @@ function loadSecretScannerJson(cwd: string, fileName: string, errors: string[]):
 	let wl: WhitelistConfig | undefined;
 	try {
 		wl = (JSON.parse(readFileSync(configPath, "utf-8")) as { whitelist?: WhitelistConfig } | null)?.whitelist;
-	} catch (error) {
-		errors.push(`${fileName}: ${errorMessage(error)}`);
+	} catch {
+		errors.push(`${fileName}: could not read or parse JSON`);
 		return null;
 	}
 	if (!wl) return null;
@@ -174,9 +172,8 @@ function loadSecretScannerJson(cwd: string, fileName: string, errors: string[]):
 	const resolved: ResolvedWhitelist = {
 		values: new Set(strings(wl.values)),
 		valueHashes: new Set(strings(wl.value_hashes)),
-		valueSubstrings: [],
-		valueRegexes: compileRegexes(asArray(wl.value_regexes), toRegex, `${fileName} value_regexes`, errors),
-		pathRegexes: compileRegexes(asArray(wl.paths), toRegex, `${fileName} paths`, errors),
+		valueRegexes: compileRegexes(asArray(wl.value_regexes), toRegex, `${fileName}: value_regexes`, errors),
+		pathRegexes: compileRegexes(asArray(wl.paths), toRegex, `${fileName}: paths`, errors),
 		disabledRules: new Set(strings(wl.disable_rules)),
 	};
 	return whitelistSize(resolved) > 0 ? resolved : null;
@@ -189,7 +186,6 @@ export function mergeWhitelists(...sources: Array<ResolvedWhitelist | null>): Re
 	return {
 		values: new Set(present.flatMap((wl) => [...wl.values])),
 		valueHashes: new Set(present.flatMap((wl) => [...wl.valueHashes])),
-		valueSubstrings: present.flatMap((wl) => wl.valueSubstrings),
 		valueRegexes: present.flatMap((wl) => wl.valueRegexes),
 		pathRegexes: present.flatMap((wl) => wl.pathRegexes),
 		disabledRules: new Set(present.flatMap((wl) => [...wl.disabledRules])),
