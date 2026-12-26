@@ -270,6 +270,12 @@ describe("findHighEntropyStrings", () => {
 		expect(findings.map((finding) => finding.value)).toContain(value);
 	});
 
+	it("redacts a long serialized array credential as a whole, not only its slash-separated suffix", () => {
+		const value = `${highEntropyBase64().repeat(7)}/${highEntropyBase64()}`;
+		const input = JSON.stringify({ access_token: [value] });
+		expect(scanText(input).redacted).toBe(JSON.stringify({ access_token: ["[REDACTED:HIGH-ENTROPY_BASE64]"] }));
+	});
+
 	it("still detects malformed Git OIDs, ambiguous SHA-256 values, and credential-bearing values", () => {
 		const sha40 = gitSha40();
 		const sha64 = gitSha64();
@@ -511,6 +517,15 @@ describe("scanText", () => {
 		expect(result.redacted).toBe("token=[REDACTED:GITHUB_PERSONAL_ACCESS_TOKEN_(CLASSIC)]");
 		expect(result.redactions).toHaveLength(1);
 		expect(result.redactions[0]?.type).toBe("GitHub Personal Access Token (classic)");
+	});
+
+	it("covers a credential URL even when it contains a nested token or a placeholder", () => {
+		for (const suffix of [githubPat(), "[REDACTED:AWS_ACCESS_KEY_ID]"]) {
+			const url = `${urlWithCreds()}/${suffix}`;
+			const result = scanText(`remote: ${url} done`);
+			expect(result.redacted).toBe("remote: [REDACTED:URL_WITH_EMBEDDED_CREDENTIALS] done");
+			expect(result.redactions.map((finding) => finding.value)).toEqual([url]);
+		}
 	});
 
 	it("redacts only the value of a generic assignment, keeping surrounding code", () => {
@@ -881,6 +896,43 @@ describe("scanText", () => {
 		expect(result.findings).toHaveLength(0);
 		expect(result.redactions).toHaveLength(0);
 		expect(result.redactedObject).toEqual(payload);
+	});
+
+	it("preserves provider replay signatures and binary data without exempting ordinary signatures", () => {
+		const signature = highEntropyBase64();
+		const bytes = Uint8Array.of(0, 1, 255);
+		const hidden = "[REDACTED:HIGH-ENTROPY_BASE64]";
+		const anthropic = { type: "thinking", thinking: "summary", signature };
+		const bedrock = { reasoningContent: { reasoningText: { text: "summary", signature } } };
+		const encrypted = { reasoningContent: { redactedContent: bytes } };
+		const tool = { type: "tool_use", input: { signature } };
+		const redacted = { type: "redacted_thinking", data: githubPat() };
+		const assistant = { role: "assistant", content: [anthropic, bedrock, encrypted, redacted, tool] };
+		const user = { role: "user", content: [anthropic] };
+		expect(scanObject({ messages: [assistant, user] }).redactedObject).toEqual({
+			messages: [
+				{
+					role: "assistant",
+					content: [anthropic, bedrock, encrypted, redacted, { ...tool, input: { signature: hidden } }],
+				},
+				{ role: "user", content: [{ ...anthropic, signature: hidden }] },
+			],
+		});
+		const part = { text: "summary", thoughtSignature: signature };
+		const call = { functionCall: { name: "read", args: { signature } }, thoughtSignature: signature };
+		const model = { role: "model", parts: [part, call] };
+		expect(scanObject({ contents: [model] }).redactedObject).toEqual({
+			contents: [
+				{
+					role: "model",
+					parts: [part, { ...call, functionCall: { name: "read", args: { signature: hidden } } }],
+				},
+			],
+		});
+		const thought = { type: "thought", signature };
+		expect(scanObject({ input: [thought, { signature }] }).redactedObject).toEqual({
+			input: [thought, { signature: hidden }],
+		});
 	});
 
 	it("leaves multi-line canonical artifact text unchanged", () => {

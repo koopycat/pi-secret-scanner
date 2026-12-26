@@ -108,6 +108,16 @@ describe("formatStatus", () => {
 		expect(status).not.toContain(aws);
 	});
 
+	it("shows session-only allowances even without any project configuration", async () => {
+		const h = createHarness();
+		await h.run("confirm");
+		h.select.mockResolvedValueOnce("Allow for this session");
+		await h.provider({ prompt: githubPat() });
+		await h.run("status");
+		expect(h.lastNotify()?.[0]).toContain("Hash wl:     1");
+		expect(h.lastNotify()?.[0]).not.toContain(githubPat());
+	});
+
 	it("marks disabled mode and missing allowlists", async () => {
 		const h = createHarness({ cwd: tempDir() });
 		await h.run("off");

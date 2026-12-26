@@ -74,7 +74,7 @@ The provider-payload walker leaves these values unchanged:
 
 - strings under recognized filesystem-path keys;
 - image bytes in typed image content; and
-- provider-native `thinkingSignature`, `textSignature`, and `thoughtSignature` replay fields in their expected typed content.
+- Pi's `thinkingSignature`, `textSignature`, and `thoughtSignature` fields in typed content, and the corresponding Anthropic, Bedrock, and Gemini replay signatures in outgoing requests.
 
 Opaque signatures are required for provider replay and can become invalid if modified. Image bytes are not text. Avoid placing credentials in these fields.
 

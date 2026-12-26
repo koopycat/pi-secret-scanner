@@ -635,7 +635,9 @@ export function shannonEntropy(s: string): number {
 const ASSIGNED_CANDIDATE =
 	/(?:^|[\s,;{[("'?&])(?:[A-Za-z0-9_\-.]{2,40})["']?\s*[=:]\s*["']?([A-Za-z0-9+/=_\-]{16,})["']?/gm;
 const BASIC_AUTH_CANDIDATE = /\b(?:proxy-)?authorization[ \t]*:[ \t]*basic[ \t]+["']?([A-Za-z0-9+/=_-]{16,})/gim;
-const QUOTED_CANDIDATE = /["']([A-Za-z0-9+/=_\-]{20,200})["']/gm;
+// A credential array item has no adjacent assignment. Keep its full span,
+// including long Base64 values that may contain shorter slash-delimited runs.
+const QUOTED_CANDIDATE = /["']([A-Za-z0-9+/=_\-]{20,})["']/gm;
 const STRUCTURED_CANDIDATE = /(?<=[@:/])([A-Za-z0-9=_\-]{20,})(?![A-Za-z0-9=_\-])/gm;
 // Standalone hex runs of MD5 length or more with no key, quote, or separator
 // around them — generated keys pasted as free prose. Extracted so they are at

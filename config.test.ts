@@ -70,6 +70,18 @@ describe("loadWhitelist", () => {
 		expect(whitelist?.pathRegexes.map(String)).toEqual(["/^test\\//"]);
 	});
 
+	it("drops Gitleaks expressions with unsupported flags instead of changing their meaning", () => {
+		const cwd = tempDir({
+			".gitleaks.toml": '[allowlist]\nregexes = ["(?x)^a b$", "(?i)(?u)^other$", "(?i)^allowed$"]',
+		});
+		const { whitelist, errors } = loadWhitelist(cwd);
+		expect(whitelist?.valueRegexes.map(String)).toEqual(["/^allowed$/i"]);
+		expect(errors).toEqual([
+			expect.stringContaining("regexes[0]: ignored invalid regex"),
+			expect.stringContaining("regexes[1]: ignored invalid regex"),
+		]);
+	});
+
 	it("merges all three sources", () => {
 		const cwd = tempDir({
 			".gitleaks.toml": '[allowlist]\nstopwords = ["a"]\n',
