@@ -53,7 +53,9 @@ export function toJsRegex(pattern: string): RegExp {
 	let cleaned = pattern;
 
 	// Match leading (?flags) groups -- gitleaks commonly uses (?i) at the start.
-	const inlineFlagRe = /^\(\?([imsUux]+)\)/;
+	// Leave unsupported flag groups intact so compilation rejects them
+	// instead of silently changing which values are allowed.
+	const inlineFlagRe = /^\(\?([ims]+)\)/;
 	let match: RegExpExecArray | null;
 	while ((match = inlineFlagRe.exec(cleaned)) !== null) {
 		const f = match[1] ?? "";

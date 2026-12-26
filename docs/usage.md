@@ -35,7 +35,7 @@ Each value offers four choices:
 - **Allow for this session** remembers an in-memory SHA-256 fingerprint across `/reload`. Starting, resuming, or forking another session, or quitting Pi, clears these allowances.
 - **Always allow in this project** saves only a fingerprint in `.secret-scanner.local.json` and applies it immediately. The plaintext value is not persisted.
 
-Closing or cancelling the dialog fails safe to **Redact**. Decisions apply per unique value, so allowing one finding does not allow unrelated findings in the same payload.
+Closing or cancelling the dialog defaults to **Redact**. If the dialog fails, the scanner redacts all undecided values. Decisions apply per unique value, so allowing one finding does not allow unrelated findings in the same payload.
 
 These values appear only in the explicit confirmation dialog. Ordinary status output remains value-free. The TUI dialog is also terminal output, so scrollback, terminal capture, and session recording can retain the displayed credentials. In RPC mode, the complete dialog is sent to the connected client and may appear in protocol or client logs. Without a UI, confirm mode redacts automatically and displays nothing.
 
@@ -47,7 +47,7 @@ The footer normally shows the current mode and the number of newly detected reda
 🔐 REDACTED 1 secret • provider request • total:3
 ```
 
-Tool-result redactions identify their source as `read result` or `bash result`. A newer redaction restarts the timer. Warn-only findings and rejected confirmations do not trigger the indicator because no replacement occurred.
+Tool-result redactions identify their source as `read result` or `bash result`. A newer redaction restarts the timer. Warn-only findings and allowed values do not trigger the indicator because no replacement occurred.
 
 Counts represent newly scanned findings and redactions. Repeated content may be served from the bounded in-memory scan cache and is not counted again.
 
@@ -74,4 +74,4 @@ Disable it after verification:
 > [!WARNING]
 > Debug output can expose credentials to terminal capture, process supervisors, CI systems, and Pi logs. Use it only with synthetic or revoked credentials. Debug mode is disabled by default and is not persisted between Pi processes.
 
-Only fresh, uncached redactions are logged. Warn mode and rejected confirmations do not log values because no replacement occurs.
+Only fresh, uncached redactions are logged. Warn mode and allowed values do not log values because no replacement occurs.

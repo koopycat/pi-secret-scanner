@@ -29,13 +29,15 @@ export function formatStatus(state: ScannerState): string {
 					.join("\n")}`
 			: "";
 
-	const wlInfo = whitelist
-		? `\n  Values wl:   ${whitelist.values.size}\n` +
-			`  Hash wl:     ${whitelist.valueHashes.size + state.sessionWhitelistHashes.size}\n` +
-			`  Regex wl:    ${whitelist.valueRegexes.length}\n` +
-			`  Paths wl:    ${whitelist.pathRegexes.length}\n` +
-			`  Rules off:   ${whitelist.disabledRules.size}`
-		: "\n  Whitelist:   none";
+	const hashCount = (whitelist?.valueHashes.size ?? 0) + state.sessionWhitelistHashes.size;
+	const wlInfo =
+		whitelist || hashCount > 0
+			? `\n  Values wl:   ${whitelist?.values.size ?? 0}\n` +
+				`  Hash wl:     ${hashCount}\n` +
+				`  Regex wl:    ${whitelist?.valueRegexes.length ?? 0}\n` +
+				`  Paths wl:    ${whitelist?.pathRegexes.length ?? 0}\n` +
+				`  Rules off:   ${whitelist?.disabledRules.size ?? 0}`
+			: "\n  Whitelist:   none";
 
 	return (
 		`🔐 Secret Scanner Status\n` +

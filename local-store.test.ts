@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { persistProjectFingerprint } from "./local-store.ts";
+import { LocalConfigError, persistProjectFingerprint } from "./local-store.ts";
 import { tempDir } from "./testing/harness.ts";
 
 const LOCAL = ".secret-scanner.local.json";
@@ -49,12 +49,18 @@ describe("persistProjectFingerprint", () => {
 		expect(readdirSync(cwd)).toEqual([LOCAL]);
 	});
 
-	it("releases the lock and keeps the file intact when it cannot be parsed", async () => {
-		const cwd = tempDir({ [LOCAL]: "{ broken" });
-
-		await expect(persistProjectFingerprint(cwd, "sha256:aa")).rejects.toThrow(SyntaxError);
+	it.each([
+		"{ broken",
+		"null",
+		"[]",
+		'{"whitelist":[]}',
+		'{"whitelist":{"value_hashes":"not a list"}}',
+		'{"whitelist":{"value_hashes":[42]}}',
+	])("does not overwrite invalid local configuration: %s", async (contents) => {
+		const cwd = tempDir({ [LOCAL]: contents });
+		await expect(persistProjectFingerprint(cwd, "sha256:aa")).rejects.toThrow(LocalConfigError);
 		expect(readdirSync(cwd)).toEqual([LOCAL]);
-		expect(readFileSync(join(cwd, LOCAL), "utf-8")).toBe("{ broken");
+		expect(readFileSync(join(cwd, LOCAL), "utf-8")).toBe(contents);
 	});
 });
 
@@ -104,6 +110,37 @@ describe("git exclusion", () => {
 		await persistProjectFingerprint(sub, "sha256:aa");
 
 		expect(exclude(root).split("\n")).toContain(`/packages/app/${LOCAL}`);
+	});
+
+	it("ignores only the exact subdirectory, including spaces and pattern characters", async () => {
+		const root = gitRepo();
+		const sub = join(root, " app[1]");
+		mkdirSync(sub);
+		await persistProjectFingerprint(sub, "sha256:aa");
+		expect(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf-8" })).toBe("");
+		const sibling = join(root, " app1");
+		mkdirSync(sibling);
+		writeFileSync(join(sibling, LOCAL), "{}");
+		expect(
+			execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: root, encoding: "utf-8" }),
+		).toContain(`app1/${LOCAL}`);
+	});
+
+	it("rejects line breaks that cannot be represented in a Git exclude entry", async () => {
+		const root = gitRepo();
+		const sub = join(root, "broken\npattern");
+		mkdirSync(sub);
+		const before = exclude(root);
+		await expect(persistProjectFingerprint(sub, "sha256:aa")).rejects.toThrow(/line breaks/);
+		expect(exclude(root)).toBe(before);
+		expect(existsSync(join(sub, LOCAL))).toBe(false);
+	});
+
+	it("refuses to persist when a project rule overrides the local exclusion", async () => {
+		const root = gitRepo();
+		writeFileSync(join(root, ".gitignore"), `!${LOCAL}\n`);
+		await expect(persistProjectFingerprint(root, "sha256:aa")).rejects.toThrow(/Git did not ignore/);
+		expect(existsSync(join(root, LOCAL))).toBe(false);
 	});
 
 	it("appends on a new line when the exclude file lacks a trailing newline", async () => {

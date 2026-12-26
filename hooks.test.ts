@@ -349,6 +349,24 @@ describe("confirm mode", () => {
 		expect(h.confirm).not.toHaveBeenCalled();
 	});
 
+	it("redacts undecided tool and provider values when the dialog fails", async () => {
+		const h = createHarness();
+		await h.run("confirm");
+		const first = githubPat();
+		const second = githubPat("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890");
+		h.select.mockRejectedValueOnce(new Error("unavailable"));
+		const result = await h.read(`${first} ${second}`);
+		expect(result.content[0].text).not.toContain(first);
+		expect(result.content[0].text).not.toContain(second);
+		expect(h.select).toHaveBeenCalledTimes(1);
+
+		h.select.mockResolvedValueOnce("Allow once").mockRejectedValueOnce(new Error("disconnected"));
+		const provider = await h.provider({ prompt: first, details: second });
+		expect(provider.prompt).toBe(first);
+		expect(provider.details).toContain("[REDACTED:");
+		expect(provider.details).not.toContain(second);
+	});
+
 	it("does not authorize an identical provider field after a one-time tool grant", async () => {
 		const h = createHarness();
 		await h.run("confirm");

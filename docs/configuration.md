@@ -40,6 +40,8 @@ Choosing **Always allow in this project** in confirm mode writes only a SHA-256 
 
 The local file is merged with the primary configuration. It is intentionally separate from `.secret-scanner.json`, which remains suitable for reviewed, shareable configuration. Never commit the local file or put plaintext credentials in either file.
 
+If the local file is malformed, tracked, or not ignored because a project rule overrides `info/exclude`, the scanner refuses to save the decision and keeps the value redacted.
+
 If another process is saving a decision, the scanner waits briefly and then keeps the value redacted. A lock is never removed based on age. If a crashed process left `.secret-scanner.local.json.lock` behind, remove it only after confirming that no Pi process is saving decisions in that project.
 
 ## Gitleaks allowlist compatibility
@@ -63,7 +65,7 @@ Both `[allowlist]` and `[[allowlists]]` are accepted. The supported fields are:
 
 Unlike Gitleaks, a stopword inside a longer credential does not allow it. Use a narrowly anchored regex for deliberately variable values. Only OR groups are supported. Groups with other conditions, such as `AND`, are skipped with a warning rather than applied more broadly.
 
-This is allowlist compatibility, not general Gitleaks configuration support. Rule definitions and other Gitleaks settings are ignored. Expressions are evaluated by JavaScript's regular-expression engine; leading `(?i)`, `(?m)`, and `(?s)` flags are translated where possible.
+This is allowlist compatibility, not general Gitleaks configuration support. Rule definitions and other Gitleaks settings are ignored. Expressions use JavaScript's regular-expression engine. Leading `(?i)`, `(?m)`, and `(?s)` flags are translated. Expressions with unsupported leading flags are ignored with a warning.
 
 ## Precedence
 

@@ -38,16 +38,11 @@ export const DEFAULT_LOCK_OPTIONS: LockOptions = { attempts: 40, retryMs: 25 };
 export class LocalConfigError extends Error {}
 
 function gitOutput(cwd: string, args: string[]): string {
-	return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-}
-
-function isTrackedByGit(root: string, relativePath: string): boolean {
-	try {
-		execFileSync("git", ["ls-files", "--error-unmatch", "--", relativePath], { cwd: root, stdio: "ignore" });
-		return true;
-	} catch {
-		return false;
-	}
+	// Strip Git's line ending, not leading/trailing spaces in a path.
+	return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).replace(
+		/\r?\n$/,
+		"",
+	);
 }
 
 /** Keep the local file out of Git without editing the shared `.gitignore`. */
@@ -63,7 +58,10 @@ function excludeFromGit(cwd: string): void {
 	// --show-toplevel breaks when either side goes through a symlink (macOS
 	// /var -> /private/var, symlinked project directories).
 	const relativeConfigPath = `${gitOutput(cwd, ["rev-parse", "--show-prefix"])}${LOCAL_CONFIG_NAME}`;
-	if (isTrackedByGit(root, relativeConfigPath)) {
+	if (/[\r\n]/.test(relativeConfigPath)) {
+		throw new LocalConfigError("Git exclude patterns cannot contain line breaks");
+	}
+	if (gitOutput(cwd, ["ls-files", "--", LOCAL_CONFIG_NAME])) {
 		throw new LocalConfigError(
 			`${LOCAL_CONFIG_NAME} is already tracked by Git; untrack it before saving local decisions`,
 		);
@@ -72,11 +70,18 @@ function excludeFromGit(cwd: string): void {
 	const excludePath = gitOutput(root, ["rev-parse", "--git-path", "info/exclude"]);
 	if (!excludePath) throw new Error("Git did not return an info/exclude path");
 	const absoluteExcludePath = resolve(root, excludePath);
-	const pattern = `/${relativeConfigPath}`;
+	// The prefix is a literal directory name, not a Git wildcard pattern.
+	const pattern = `/${relativeConfigPath.replace(/[\\*?[\]]/g, "\\$&")}`;
 	const existing = existsSync(absoluteExcludePath) ? readFileSync(absoluteExcludePath, "utf-8") : "";
 	if (!existing.split(/\r?\n/).includes(pattern)) {
 		const separator = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
 		appendFileSync(absoluteExcludePath, `${separator}${pattern}\n`);
+	}
+	// A project .gitignore can override info/exclude with a negated pattern.
+	try {
+		gitOutput(cwd, ["check-ignore", "--quiet", "--", LOCAL_CONFIG_NAME]);
+	} catch {
+		throw new LocalConfigError(`Git did not ignore ${LOCAL_CONFIG_NAME}; check .gitignore overrides`);
 	}
 }
 
@@ -96,6 +101,33 @@ async function acquireLock(lockPath: string, options: LockOptions): Promise<numb
 	);
 }
 
+function parseLocalConfig(contents: string): { whitelist?: WhitelistConfig } {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(contents);
+	} catch {
+		throw new LocalConfigError(`${LOCAL_CONFIG_NAME} contains invalid JSON`);
+	}
+	// Arrays silently discard non-index properties on save. Validate the
+	// fields we modify before replacing anything on disk.
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new LocalConfigError(`${LOCAL_CONFIG_NAME} must contain a JSON object`);
+	}
+	if ("whitelist" in parsed) {
+		const wl = parsed.whitelist;
+		if (!wl || typeof wl !== "object" || Array.isArray(wl)) {
+			throw new LocalConfigError(`${LOCAL_CONFIG_NAME} must contain a whitelist object`);
+		}
+		if (
+			"value_hashes" in wl &&
+			(!Array.isArray(wl.value_hashes) || wl.value_hashes.some((hash: unknown) => typeof hash !== "string"))
+		) {
+			throw new LocalConfigError(`${LOCAL_CONFIG_NAME} value_hashes must be a list of strings`);
+		}
+	}
+	return parsed;
+}
+
 /** Add one fingerprint to the project's local allowlist, preserving other fields. */
 export async function persistProjectFingerprint(
 	cwd: string,
@@ -109,10 +141,7 @@ export async function persistProjectFingerprint(
 	const temporaryPath = `${configPath}.tmp-${randomUUID()}`;
 	try {
 		excludeFromGit(cwd);
-		let parsed: { whitelist?: WhitelistConfig } = {};
-		if (existsSync(configPath)) {
-			parsed = JSON.parse(readFileSync(configPath, "utf-8")) as { whitelist?: WhitelistConfig };
-		}
+		const parsed = existsSync(configPath) ? parseLocalConfig(readFileSync(configPath, "utf-8")) : {};
 		const hashes = new Set(parsed.whitelist?.value_hashes ?? []);
 		hashes.add(fingerprint);
 		parsed.whitelist = { ...parsed.whitelist, value_hashes: [...hashes].sort() };

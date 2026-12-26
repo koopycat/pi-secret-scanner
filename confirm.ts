@@ -35,10 +35,19 @@ export async function chooseConfirmActions(
 		if (seen.has(fingerprint)) continue;
 		seen.add(fingerprint);
 
-		const choice = await ctx.ui.select(
-			`🔐 Potential secret in ${location}\n\n${formatConfirmFindings([finding])}`,
-			[CONFIRM_REDACT, CONFIRM_ALLOW_ONCE, CONFIRM_ALLOW_SESSION, CONFIRM_ALLOW_PROJECT],
-		);
+		let choice: string | undefined;
+		try {
+			choice = await ctx.ui.select(`🔐 Potential secret in ${location}\n\n${formatConfirmFindings([finding])}`, [
+				CONFIRM_REDACT,
+				CONFIRM_ALLOW_ONCE,
+				CONFIRM_ALLOW_SESSION,
+				CONFIRM_ALLOW_PROJECT,
+			]);
+		} catch {
+			// Pi continues with the original payload if a hook throws. Keep only
+			// explicit approvals already made and redact all undecided values.
+			break;
+		}
 		if (choice === CONFIRM_ALLOW_ONCE) {
 			allowOnce.add(fingerprint);
 		} else if (choice === CONFIRM_ALLOW_SESSION) {

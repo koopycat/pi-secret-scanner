@@ -1,9 +1,7 @@
 /**
  * Core scanning and redaction logic.
  *
- * Uses a curated set of hand-tuned regex patterns (patterns.ts) for code
- * and payload scanning -- zero false positives on source code because every
- * rule requires provider-specific context (prefixes, keywords, or delimiters).
+ * Uses a curated set of regex patterns (patterns.ts) for code and payloads.
  *
  * Optionally falls back to Shannon entropy analysis for high-entropy strings.
  */
@@ -166,7 +164,7 @@ export function scanText(text: string, options?: ScanOptions, credentialField = 
 			}
 			const end = start + value.length;
 
-			if (value.startsWith("[REDACTED:") || match[0].includes("[REDACTED:")) continue;
+			if (value.startsWith("[REDACTED:")) continue;
 			if (isWhitelisted(value, options)) {
 				containsAllowedValue = true;
 				continue;
@@ -211,13 +209,13 @@ export function scanText(text: string, options?: ScanOptions, credentialField = 
 		}
 	}
 
-	// Resolve overlaps before modifying the text. A specific, high-confidence
-	// detection wins over a broader generic or entropy-based detection.
+	// Prefer provider rules over generic matches. On equal confidence cover
+	// the entire credential, e.g. a URL containing a PAT and a password.
 	const confidenceRank = { high: 0, medium: 1, low: 2 } as const;
 	candidates.sort(
 		(a, b) =>
 			confidenceRank[a.finding.confidence] - confidenceRank[b.finding.confidence] ||
-			a.end - a.start - (b.end - b.start) ||
+			b.end - b.start - (a.end - a.start) ||
 			a.start - b.start,
 	);
 	const selected: Redaction[] = [];
@@ -291,8 +289,31 @@ function normalizeKey(key: string): string {
 		.toLowerCase();
 }
 
-function isOpaqueProviderField(key: string, parent: Record<string, unknown>): boolean {
-	const normalized = normalizeKey(key);
+// Pi converts its typed blocks to different wire formats before the final
+// scan. Only follow the provider's replay locations, never tool arguments.
+type ReplayScope = "messages" | "contents" | "input" | "assistant" | "model" | "reasoningContent" | "reasoningText";
+
+function replayScope(
+	parent: Record<string, unknown>,
+	key: string,
+	scope: ReplayScope | undefined,
+	root: unknown,
+): ReplayScope | undefined {
+	if (
+		parent === root &&
+		(key === "messages" || key === "contents" || key === "input") &&
+		Array.isArray(parent[key])
+	) {
+		return key;
+	}
+	if (scope === "messages" && parent.role === "assistant" && key === "content") return "assistant";
+	if (scope === "contents" && parent.role === "model" && key === "parts") return "model";
+	if (scope === "assistant" && key === "reasoningContent") return "reasoningContent";
+	if (scope === "reasoningContent" && key === "reasoningText") return "reasoningText";
+	return undefined;
+}
+
+function isOpaqueProviderField(normalized: string, parent: Record<string, unknown>, scope?: ReplayScope): boolean {
 	const type = parent.type;
 
 	// Provider-native signatures and image bytes are opaque replay data, not
@@ -300,8 +321,20 @@ function isOpaqueProviderField(key: string, parent: Record<string, unknown>): bo
 	// merely named `thinkingSignature` cannot bypass scanning.
 	if (normalized === "thinking_signature") return type === "thinking";
 	if (normalized === "text_signature") return type === "text";
-	if (normalized === "thought_signature") return type === "toolCall";
-	if (normalized === "data") return type === "image" && typeof parent.mimeType === "string";
+	if (normalized === "thought_signature") return type === "toolCall" || scope === "model";
+	if (normalized === "signature") {
+		return (
+			(scope === "assistant" && type === "thinking") ||
+			(scope === "input" && type === "thought") ||
+			scope === "reasoningText"
+		);
+	}
+	if (normalized === "data") {
+		return (
+			(type === "image" && typeof parent.mimeType === "string") ||
+			(scope === "assistant" && type === "redacted_thinking")
+		);
+	}
 	return false;
 }
 
@@ -329,7 +362,7 @@ export function scanObject(obj: unknown, options?: ScanOptions): ObjectScanResul
 	const freshFindings: Finding[] = [];
 	const freshRedactions: Finding[] = [];
 
-	function walk(node: unknown, credentialField = false): unknown {
+	function walk(node: unknown, credentialField = false, scope?: ReplayScope): unknown {
 		if (typeof node === "string") {
 			const result = scanText(node, options, credentialField);
 			allFindings.push(...result.findings);
@@ -342,26 +375,35 @@ export function scanObject(obj: unknown, options?: ScanOptions): ObjectScanResul
 		}
 
 		if (Array.isArray(node)) {
-			return node.map((item) => walk(item, credentialField));
+			return node.map((item) => walk(item, credentialField, scope));
 		}
 
 		if (node !== null && typeof node === "object") {
+			// Bedrock sends raw bytes for images and encrypted reasoning. Walking
+			// them as objects would turn each byte into a numbered property.
+			if (ArrayBuffer.isView(node)) return node;
+			const parent = node as Record<string, unknown>;
 			const out: Record<string, unknown> = {};
-			for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-				const normalizedKey = normalizeKey(key);
-				if (
-					typeof value === "string" &&
-					(PATH_KEYS.has(normalizedKey) ||
-						isOpaqueProviderField(key, node as Record<string, unknown>) ||
-						options?.skipString?.(key, value, node as Record<string, unknown>))
-				) {
-					// String values under known path keys are file-system paths, not
-					// secrets; opaque provider metadata is passed through unchanged by
-					// the caller's typed skipString hook.
-					out[key] = value;
+			for (const [key, value] of Object.entries(parent)) {
+				if (typeof value === "string") {
+					const normalized = normalizeKey(key);
+					if (
+						PATH_KEYS.has(normalized) ||
+						isOpaqueProviderField(normalized, parent, scope) ||
+						options?.skipString?.(key, value, parent)
+					) {
+						out[key] = value;
+						continue;
+					}
+					out[key] = walk(value, isCredentialKey(key));
+				} else if (value !== null && typeof value === "object") {
+					out[key] = walk(
+						value,
+						Array.isArray(value) && isCredentialKey(key),
+						replayScope(parent, key, scope, obj),
+					);
 				} else {
-					const scalarOrList = typeof value === "string" || Array.isArray(value);
-					out[key] = walk(value, scalarOrList && isCredentialKey(key));
+					out[key] = value;
 				}
 			}
 			return out;
