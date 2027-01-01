@@ -87,6 +87,24 @@ describe("session lifecycle", () => {
 });
 
 describe("modes", () => {
+	it("only scans for entropy after opt-in while named rules stay active", async () => {
+		const h = createHarness();
+		const text = `signing_key=${createHash("sha256").update("fixture").digest("hex")}`;
+		const payload = { prompt: text };
+
+		expect(await h.read(text)).toBeUndefined();
+		expect(await h.provider(payload)).toBeUndefined();
+		expect((await h.read(githubPat())).content[0].text).not.toContain(githubPat());
+
+		await h.run("entropy on");
+		expect((await h.read(text)).content[0].text).not.toContain(text);
+		expect((await h.provider(payload)).prompt).not.toContain(text);
+
+		await h.run("entropy off");
+		expect(await h.read(text)).toBeUndefined();
+		expect(await h.provider(payload)).toBeUndefined();
+	});
+
 	it("does nothing at all when off", async () => {
 		const h = createHarness();
 		await h.run("off");
@@ -142,6 +160,7 @@ describe("context hook", () => {
 describe("tool result scanning", () => {
 	it("preserves structured output unless a fresh or cached replacement changes text", async () => {
 		const h = createHarness();
+		await h.run("entropy on");
 		const run = (text: string) =>
 			h.hook("tool_result")(
 				{
@@ -208,6 +227,7 @@ describe("tool result scanning", () => {
 
 	it.each(["devenv.lock", "pnpm-lock.yaml", "unrelated.lock"])("keeps credential detection in %s", async (path) => {
 		const h = createHarness();
+		await h.run("entropy on");
 		const digest = `sha256-${createHash("sha256").update("package").digest("base64")}`;
 		const text = `integrity: ${digest}\nclient_secret: ${digest}\n${githubPat()}`;
 		const result = await h.read(text, path);
@@ -220,6 +240,7 @@ describe("tool result scanning", () => {
 describe("feedback", () => {
 	it("counts report-only entropy findings separately from redactable findings", async () => {
 		const h = createHarness();
+		await h.run("entropy on");
 		// A SHA-256 under a generic metadata key is reported, never replaced.
 		await h.read(`digest: ${createHash("sha256").update("artifact").digest("hex")}`);
 
@@ -235,7 +256,7 @@ describe("feedback", () => {
 
 		expect(h.lastStatus()).toBe("🔐 REDACTED 1 secret • read result • total:1");
 		vi.advanceTimersByTime(REDACTION_FLASH_MS);
-		expect(h.lastStatus()).toBe("🔍 secret-scanner: redact+entropy • 1 redacted");
+		expect(h.lastStatus()).toBe("🔍 secret-scanner: redact • 1 redacted");
 	});
 
 	it("logs exact values only in debug mode and only for fresh redactions", async () => {
@@ -397,6 +418,7 @@ describe("confirm mode", () => {
 	it("rechecks entropy-only one-time grants in subsequent provider requests", async () => {
 		const h = createHarness();
 		await h.run("confirm");
+		await h.run("entropy on");
 		const payload = { prompt: `signing_key=${createHash("sha256").update("fixture").digest("hex")}` };
 		h.select.mockResolvedValueOnce("Allow once").mockResolvedValueOnce("Redact");
 		expect(await h.provider(payload)).toBeUndefined();

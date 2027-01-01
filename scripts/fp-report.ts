@@ -6,7 +6,7 @@
  * directory, saved command output) and every "replace" line is a false
  * positive worth a fixture in fixtures/benign/.
  *
- *   pnpm fp-report <path>... [--show-values]
+ *   pnpm fp-report <path>... [--entropy] [--show-values]
  *
  * Values are hidden by default because real directories can contain real
  * secrets; --show-values prints them truncated. Requires Node >= 22.18.
@@ -25,9 +25,10 @@ const SAMPLES_PER_GROUP = 5;
 
 const args = process.argv.slice(2);
 const showValues = args.includes("--show-values");
-const roots = args.filter((arg) => arg !== "--show-values");
+const useEntropy = args.includes("--entropy");
+const roots = args.filter((arg) => arg !== "--show-values" && arg !== "--entropy");
 if (roots.length === 0) {
-	console.error("usage: pnpm fp-report <path>... [--show-values]");
+	console.error("usage: pnpm fp-report <path>... [--entropy] [--show-values]");
 	process.exit(2);
 }
 
@@ -96,7 +97,7 @@ for (const root of roots) {
 		files++;
 		bytes += data.length;
 
-		const result = scanText(data.toString("utf-8"));
+		const result = scanText(data.toString("utf-8"), { useEntropy });
 		const replaced = new Set(result.redactions);
 		for (const finding of result.findings) {
 			const action = replaced.has(finding) ? "replace" : "report ";

@@ -24,20 +24,24 @@ describe("/secret-scanner", () => {
 
 	it("normalizes case and whitespace", async () => {
 		const h = createHarness();
-		await h.run("  Entropy   OFF ");
-		expect(h.state.useEntropy).toBe(false);
+		await h.run("  Entropy   ON ");
+		expect(h.state.useEntropy).toBe(true);
 	});
 
 	it("toggles entropy detection and clears the cache", async () => {
 		const h = createHarness();
-		await h.run("entropy off");
 		expect(h.state.useEntropy).toBe(false);
-		expect(h.lastNotify()).toEqual(["Entropy-based detection: OFF", "info"]);
-
 		await h.read(githubPat());
 		await h.run("entropy on");
 		expect(h.state.useEntropy).toBe(true);
 		expect(h.state.textCache.size).toBe(0);
+		expect(h.lastNotify()).toEqual(["Entropy-based detection: ON", "info"]);
+
+		await h.read(githubPat());
+		await h.run("entropy off");
+		expect(h.state.useEntropy).toBe(false);
+		expect(h.state.textCache.size).toBe(0);
+		expect(h.lastNotify()).toEqual(["Entropy-based detection: OFF", "info"]);
 	});
 
 	it("turns debug logging on and off and reports it", async () => {

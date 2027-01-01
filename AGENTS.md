@@ -26,7 +26,7 @@ If `pnpm install` exits with code 1 about ignored build scripts, run
 
 - `check` job — `pnpm check` on Node 22/24.
 - `smoke` job — runs `pnpm check` + `pnpm smoke` against **two pi versions**:
-  the minimum supported (`1.11.0`, matches the peerDependency range) and
+  the minimum supported (`1.12.0`, matches the peerDependency range) and
   `latest`. A scheduled weekly run catches extension-API breakage in new pi
   releases before users hit it.
 

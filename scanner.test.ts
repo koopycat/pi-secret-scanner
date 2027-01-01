@@ -273,7 +273,9 @@ describe("findHighEntropyStrings", () => {
 	it("redacts a long serialized array credential as a whole, not only its slash-separated suffix", () => {
 		const value = `${highEntropyBase64().repeat(7)}/${highEntropyBase64()}`;
 		const input = JSON.stringify({ access_token: [value] });
-		expect(scanText(input).redacted).toBe(JSON.stringify({ access_token: ["[REDACTED:HIGH-ENTROPY_BASE64]"] }));
+		expect(scanText(input, { useEntropy: true }).redacted).toBe(
+			JSON.stringify({ access_token: ["[REDACTED:HIGH-ENTROPY_BASE64]"] }),
+		);
 	});
 
 	it("still detects malformed Git OIDs, ambiguous SHA-256 values, and credential-bearing values", () => {
@@ -796,7 +798,7 @@ describe("scanText", () => {
 	it("reports ambiguous non-Git HEX in generic metadata contexts without redacting it", () => {
 		const sha = gitSha64();
 		for (const text of [`id=${sha}`, `digest: ${sha}`, `checksum: ${sha}`]) {
-			const result = scanText(text);
+			const result = scanText(text, { useEntropy: true });
 			expect(result.findings).toHaveLength(1);
 			expect(result.findings[0]).toMatchObject({
 				type: "High-Entropy HEX",
@@ -819,7 +821,7 @@ describe("scanText", () => {
 			`/repo/.git/objects/ab/${gitObjectSha}`,
 		];
 		for (const text of texts) {
-			const result = scanText(text);
+			const result = scanText(text, { useEntropy: true });
 			expect(result.findings).toHaveLength(0);
 			expect(result.redacted).toBe(text);
 		}
@@ -829,8 +831,10 @@ describe("scanText", () => {
 		// The path-segment exemption is deliberately restricted to pure lowercase
 		// hex: mixed-alphanumeric path/URL segments can be secrets (webhook IDs).
 		const mixed = "aB3xK9mQ2vR7wZ4yN6tP1cF8";
-		expect(scanText(`read /services/T000/B000/${mixed}`).findings.length).toBeGreaterThan(0);
-		expect(scanText(`token=/var/lib/docker/overlay2/${gitSha64()}/diff`).redactions).toHaveLength(1);
+		expect(scanText(`read /services/T000/B000/${mixed}`, { useEntropy: true }).findings.length).toBeGreaterThan(0);
+		expect(
+			scanText(`token=/var/lib/docker/overlay2/${gitSha64()}/diff`, { useEntropy: true }).redactions,
+		).toHaveLength(1);
 	});
 
 	it("ignores SHA-1 identifiers and reports ambiguous SHA-256 identifiers in URL paths", () => {
@@ -838,7 +842,7 @@ describe("scanText", () => {
 			`see https://github.com/owner/repo/commit/${gitSha40()} for details`,
 			`docs: [release notes](https://github.com/owner/repo/commit/${gitSha40()})`,
 		]) {
-			const result = scanText(text);
+			const result = scanText(text, { useEntropy: true });
 			expect(result.findings).toHaveLength(0);
 			expect(result.redacted).toBe(text);
 		}
@@ -846,7 +850,7 @@ describe("scanText", () => {
 		// A bare 64-hex URL segment is not necessarily a Git SHA-256 OID. Report
 		// it without corrupting the URL.
 		const text = `fetched https://cdn.example.com/builds/${gitSha64()}.tgz`;
-		const result = scanText(text);
+		const result = scanText(text, { useEntropy: true });
 		expect(result.findings.length).toBeGreaterThan(0);
 		expect(result.findings.every((finding) => finding.action === "report")).toBe(true);
 		expect(result.redactions).toHaveLength(0);
@@ -857,7 +861,7 @@ describe("scanText", () => {
 		// Generated keys pasted as free prose have no key/quote/separator context;
 		// they were previously invisible to candidate extraction entirely.
 		const text = `the generated key was ${gitSha64()} per plan`;
-		const result = scanText(text);
+		const result = scanText(text, { useEntropy: true });
 		expect(result.findings).toHaveLength(1);
 		expect(result.findings[0]).toMatchObject({ type: "High-Entropy HEX", action: "report", context: "ambiguous" });
 		expect(result.redactions).toHaveLength(0);
@@ -866,13 +870,13 @@ describe("scanText", () => {
 
 	it("still suppresses bare hex after prose mentions of commit", () => {
 		const text = `reverted in commit ${gitSha40()} this morning`;
-		expect(scanText(text).findings).toHaveLength(0);
+		expect(scanText(text, { useEntropy: true }).findings).toHaveLength(0);
 	});
 
 	it("suppresses an OID except in credential-bearing occurrences", () => {
 		const sha = gitSha40();
 		const text = `commit_sha: ${sha}\ntoken=${sha}`;
-		const result = scanText(text);
+		const result = scanText(text, { useEntropy: true });
 		expect(result.findings).toHaveLength(1);
 		expect(result.redactions).toHaveLength(1);
 		// Exact output: the public occurrence survives verbatim, while credential
@@ -909,7 +913,7 @@ describe("scanText", () => {
 		const redacted = { type: "redacted_thinking", data: githubPat() };
 		const assistant = { role: "assistant", content: [anthropic, bedrock, encrypted, redacted, tool] };
 		const user = { role: "user", content: [anthropic] };
-		expect(scanObject({ messages: [assistant, user] }).redactedObject).toEqual({
+		expect(scanObject({ messages: [assistant, user] }, { useEntropy: true }).redactedObject).toEqual({
 			messages: [
 				{
 					role: "assistant",
@@ -921,7 +925,7 @@ describe("scanText", () => {
 		const part = { text: "summary", thoughtSignature: signature };
 		const call = { functionCall: { name: "read", args: { signature } }, thoughtSignature: signature };
 		const model = { role: "model", parts: [part, call] };
-		expect(scanObject({ contents: [model] }).redactedObject).toEqual({
+		expect(scanObject({ contents: [model] }, { useEntropy: true }).redactedObject).toEqual({
 			contents: [
 				{
 					role: "model",
@@ -930,7 +934,7 @@ describe("scanText", () => {
 			],
 		});
 		const thought = { type: "thought", signature };
-		expect(scanObject({ input: [thought, { signature }] }).redactedObject).toEqual({
+		expect(scanObject({ input: [thought, { signature }] }, { useEntropy: true }).redactedObject).toEqual({
 			input: [thought, { signature: hidden }],
 		});
 	});
@@ -946,7 +950,7 @@ describe("scanText", () => {
 			`container_id: ${sha64}`,
 			"View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/6xavvfljy663xxe99qw7gtrnd",
 		].join("\n");
-		const result = scanText(text);
+		const result = scanText(text, { useEntropy: true });
 		expect(result.findings).toHaveLength(0);
 		expect(result.redactions).toHaveLength(0);
 		expect(result.redacted).toBe(text);
@@ -966,13 +970,14 @@ describe("scanText", () => {
 		expect(secret.redacted).not.toContain(sha64.slice(0, 8));
 	});
 
-	it("entropy detection can be disabled", () => {
+	it("entropy detection requires explicit opt-in", () => {
 		const text = `SECRET=${highEntropyBase64()}`;
 		const withEntropy = scanText(text, { useEntropy: true, patterns: [] });
 		const withoutEntropy = scanText(text, { useEntropy: false, patterns: [] });
 
 		expect(withEntropy.findings.length).toBeGreaterThan(0);
 		expect(withoutEntropy.findings).toHaveLength(0);
+		expect(scanText(text, { patterns: [] }).findings).toHaveLength(0);
 	});
 });
 
@@ -1198,14 +1203,16 @@ describe("false-positive fixes keep credential detection", () => {
 
 	it("preserves multiline credential and Basic auth context ahead of safe shapes", () => {
 		for (const value of [gitSha40(), "sha256-" + "GFWjsEND/vk4PRNpiyo1FneHG5TdZej1FCHQjqh3UGg="]) {
-			const result = scanText(`client_secret:\n  ${value}`, { patterns: [] });
+			const result = scanText(`client_secret:\n  ${value}`, { patterns: [], useEntropy: true });
 			expect(result.redacted).toMatch(/^client_secret:\n  \[REDACTED:[^\]]+\]$/);
 		}
-		expect(scanText(`Authorization: Basic ${gitSha40()}`).redactions[0]?.context).toBe("basic-auth");
+		expect(scanText(`Authorization: Basic ${gitSha40()}`, { useEntropy: true }).redactions[0]?.context).toBe(
+			"basic-auth",
+		);
 	});
 
 	it("does not reuse public metadata as a credential field even with a warm cache", () => {
-		const options = { textCache: new Map() };
+		const options = { textCache: new Map(), useEntropy: true };
 		for (const value of [gitSha40(), highEntropyBase64(), `sha256:${gitSha64()}`]) {
 			const fields = { metadata: value, apiKey: value, signature: [value] };
 			const output = scanObject(fields, options).redactedObject;
@@ -1220,7 +1227,7 @@ describe("false-positive fixes keep credential detection", () => {
 	it("still redacts a credential-flag path mapping", () => {
 		const opaque = ["Zx9wQp7/Vm4Kd2Rt8", "Yb6Nc1Hs5Jg3Lf0Eu"].join("");
 		const text = `run "--token=${opaque}"`;
-		expect(scanText(text).redactions).not.toHaveLength(0);
+		expect(scanText(text, { useEntropy: true }).redactions).not.toHaveLength(0);
 	});
 
 	it("keeps credential context within one assignment chain but not across lines", () => {
@@ -1267,7 +1274,7 @@ describe("false-positive fixes keep credential detection", () => {
 		const hash = gitSha40();
 		const value = highEntropyBase64();
 		const fields = { access_token: [hash, 'quoted ] and "', [value, hash]], commit: hash, metadata: [hash] };
-		const redacted = scanObject(fields).redactedObject;
+		const redacted = scanObject(fields, { useEntropy: true }).redactedObject;
 		expect(redacted).toEqual({
 			access_token: [
 				"[REDACTED:HIGH-ENTROPY_HEX]",
@@ -1279,7 +1286,7 @@ describe("false-positive fixes keep credential detection", () => {
 		});
 		for (const indent of [0, 2]) {
 			const serialized = JSON.stringify(fields, null, indent);
-			expect(scanText(serialized).redacted).toBe(JSON.stringify(redacted, null, indent));
+			expect(scanText(serialized, { useEntropy: true }).redacted).toBe(JSON.stringify(redacted, null, indent));
 		}
 	});
 });

@@ -56,7 +56,7 @@ export function emptyStats(): Stats {
 export function createState(): ScannerState {
 	return {
 		mode: "redact",
-		useEntropy: true,
+		useEntropy: false,
 		debug: false,
 		stats: emptyStats(),
 		whitelist: null,

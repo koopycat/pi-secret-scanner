@@ -7,7 +7,8 @@
  *   2. before_provider_request redacts secrets planted in the user prompt,
  *   3. the tool_result hook redacts secrets pi read from disk,
  *   4. no secret value ever reaches the fake "provider",
- *   5. the system prompt explains redaction placeholders to the model.
+ *   5. the system prompt explains redaction placeholders to the model,
+ *   6. entropy-only synthetic input is left unchanged by default.
  *
  * Requires pi (peer/dev dependency) — CI installs a specific pi version and
  * runs this against it, so extension breakage is caught per pi release.
@@ -155,10 +156,8 @@ check(
 );
 check(!outbound.includes(fakeAwsKey), "file secret never reached the provider", outbound);
 check(
-	outbound.includes("client_secret: [REDACTED:HIGH-ENTROPY") &&
-		!outbound.includes(lockSecret) &&
-		!`${result.stdout}${result.stderr}`.includes(lockSecret),
-	"lockfile credential was redacted before Pi output and provider delivery",
+	outbound.includes(`client_secret: ${lockSecret}`),
+	"entropy-only synthetic lockfile value is left unchanged by default",
 	outbound,
 );
 check(

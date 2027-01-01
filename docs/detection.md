@@ -39,7 +39,7 @@ Named rules take precedence over overlapping entropy findings.
 
 ## Entropy detection
 
-Entropy detection is enabled by default and looks for unknown high-entropy values. It deliberately ignores common safe shapes such as UUIDs, timestamps, placeholders, and filesystem paths.
+Entropy detection is off by default. Run `/secret-scanner entropy on` to look for unknown high-entropy values in the current Pi process. The heuristic deliberately ignores common safe shapes such as UUIDs, timestamps, placeholders, and filesystem paths.
 
 High entropy is evidence, not proof, so ambiguous candidates are handled conservatively:
 
@@ -84,6 +84,7 @@ To find false positives, run the scanner over files that should contain no secre
 
 ```bash
 pnpm fp-report ~/src/some-project        # counts and file names only
+pnpm fp-report ./ci-output --entropy     # include entropy-based findings
 pnpm fp-report ./ci-output --show-values # also prints truncated values
 ```
 
@@ -94,7 +95,7 @@ Every `replace` line in the output is a false positive worth a synthetic sample 
 Use these controls in order:
 
 1. Add a narrow exact-value or regular-expression allowlist for the project.
-2. Disable entropy detection with `/secret-scanner entropy off` while retaining named credential rules.
+2. If you opted into entropy detection, turn it off again with `/secret-scanner entropy off` while retaining named credential rules.
 3. Disable one noisy named rule with `disable_rules` only when its protection is unnecessary.
 
 See [Configuration](configuration.md) for allowlist formats. If necessary, use debug logging only with synthetic or revoked values; see [Usage](usage.md#debug-logging).

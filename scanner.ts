@@ -51,6 +51,7 @@ export interface ScanCacheEntry {
 }
 
 export interface ScanOptions {
+	/** Enable the optional entropy fallback. Defaults to false. */
 	useEntropy?: boolean;
 	patterns?: typeof SECRET_PATTERNS;
 	/** Exact secret values to skip. */
@@ -181,8 +182,8 @@ export function scanText(text: string, options?: ScanOptions, credentialField = 
 		}
 	}
 
-	// Phase 2: Entropy detection (optional).
-	if (options?.useEntropy !== false) {
+	// Phase 2: Entropy detection (opt-in).
+	if (options?.useEntropy === true) {
 		for (const ef of findHighEntropyStrings(text, credentialField)) {
 			if (isWhitelisted(ef.value, options)) {
 				containsAllowedValue = true;

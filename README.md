@@ -17,14 +17,14 @@ Pi Secret Scanner:
 - replaces detected values with typed placeholders such as `[REDACTED:AWS_ACCESS_KEY_ID]`; and
 - tells the model what placeholders mean and blocks `edit`/`write` calls that would copy a placeholder over the real value on disk.
 
-Detection combines rules for known credential formats with entropy-based detection for unknown secrets. Entropy detection is enabled by default.
+By default, the scanner uses named rules for known credential formats and generic credential assignments. Entropy-based detection for unknown secrets is off by default. To enable it for the current Pi process, run `/secret-scanner entropy on`.
 
 ## Install
 
-**v0.3.0 is a breaking release:** it requires Pi `1.11.0` or newer (up from `0.99.2`), and Gitleaks stopwords now match whole values case-sensitively. Upgrade Pi and review [Configuration](docs/configuration.md) before switching from `v0.2.5`.
+Requires Pi `1.12.0` or newer. If upgrading from `v0.2.x`, review [Configuration](docs/configuration.md): Gitleaks stopwords now match whole values case-sensitively.
 
 ```bash
-pi install git:github.com/koopycat/pi-secret-scanner@v0.3.0
+pi install git:github.com/koopycat/pi-secret-scanner@v0.4.0
 ```
 
 The versioned tag keeps your installation reproducible. Check [Releases](https://github.com/koopycat/pi-secret-scanner/releases) and install a newer tag when you choose to upgrade.
@@ -32,7 +32,7 @@ The versioned tag keeps your installation reproducible. Check [Releases](https:/
 To remove it:
 
 ```bash
-pi remove git:github.com/koopycat/pi-secret-scanner@v0.3.0
+pi remove git:github.com/koopycat/pi-secret-scanner@v0.4.0
 ```
 
 Pi packages execute local code. Review third-party package source before installation.

@@ -1,6 +1,6 @@
 # Usage
 
-Pi Secret Scanner starts in `redact` mode with entropy detection enabled. Settings and counters are process-local and return to their defaults when a new Pi process starts.
+Pi Secret Scanner starts in `redact` mode with entropy detection off. Run `/secret-scanner entropy on` to opt in and `/secret-scanner entropy off` to turn it off again. Named rules work in either case. Settings and counters are process-local and return to their defaults when a new Pi process starts.
 
 ## Commands
 
